@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <!-- Makes the page fit a phone screen instead of shrinking a desktop layout. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Messaging App</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Top bar: shows "alice: connected", "alice: disconnected", etc. -->
+  <header id="status">Starting...</header>
+
+  <!-- The list of messages. app.js adds one <li> per message. -->
+  <ul id="log"></ul>
+
+  <!-- Bottom bar: who to send to, the text, and the Send button. -->
+  <form id="send-form">
+    <input id="to" placeholder="To" autocomplete="off">
+    <input id="text" placeholder="Message" autocomplete="off">
+    <button type="submit">Send</button>
+  </form>
+
+  <!-- The scripts load in this order because each one uses the one before it. -->
+  <script src="js/util.js"></script>
+  <script src="js/mock-socket.js"></script>
+  <script src="js/connection.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

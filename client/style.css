@@ -1,0 +1,54 @@
+/* Layout: a top bar, a scrolling message list, and a bottom send bar. */
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  height: 100dvh;            /* full screen height, even with the phone keyboard open */
+  display: flex;
+  flex-direction: column;
+}
+
+#status {
+  padding: 12px;
+  background: #1f2937;
+  color: #ffffff;
+  font-size: 14px;
+}
+
+#log {
+  flex: 1;                   /* take all the space between the top and bottom bars */
+  overflow-y: auto;          /* scroll when there are many messages */
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+}
+
+#log li {
+  margin: 6px 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  max-width: 85%;
+  overflow-wrap: anywhere;
+}
+
+#log li.mine   { background: #d1fae5; margin-left: auto; }  /* my messages: green, right side */
+#log li.theirs { background: #e5e7eb; }                      /* other people: grey, left side */
+#log li.error  { background: #fee2e2; }                      /* errors: red */
+
+#send-form {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid #dddddd;
+}
+
+/* 16px stops iPhone Safari from zooming the page when you tap an input. */
+#send-form input,
+#send-form button {
+  font-size: 16px;
+  padding: 10px;
+}
+
+#to   { width: 28%; }
+#text { flex: 1; }
