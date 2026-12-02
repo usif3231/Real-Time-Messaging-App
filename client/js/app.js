@@ -1,8 +1,9 @@
 /**
- * app.js - connects the page (index.html) to the connection (connection.js)
- * and the stored conversations (chatlog.js).
+ * app.js - connects the page (index.html) to the connection (connection.js),
+ * the stored conversations (chatlog.js), the outbox (outbox.js) and the
+ * round-trip timer (rtt.js).
  *
- * It reads the settings, draws the contact bar and the open conversation,
+ * It asks for a username, draws the contact bar and the open conversation,
  * and sends a message when the Send button is pressed.
  *
  * Open the page like this to test without a server:
@@ -11,13 +12,20 @@
 
 // ---- Settings, read from the page address ----
 const params = new URLSearchParams(location.search);
-const user = params.get('user') || prompt('Your username?') || 'guest';
 const useMock = params.has('mock');
 // TODO: confirm the real address and path with Person 2.
 const serverUrl = params.get('server') || 'ws://' + location.hostname + ':8080/ws';
 
 // ---- The parts of the page we change ----
+const loginEl = document.getElementById('login');
+const loginForm = document.getElementById('login-form');
+const loginName = document.getElementById('login-name');
 const statusEl = document.getElementById('status');
+const statusTextEl = document.getElementById('status-text');
+const rttEl = document.getElementById('rtt');
+const devTools = document.getElementById('dev-tools');
+const offlineButton = document.getElementById('dev-offline');
+const bobButton = document.getElementById('dev-bob');
 const contactsEl = document.getElementById('contacts');
 const newChatForm = document.getElementById('new-chat-form');
 const newNameInput = document.getElementById('new-name');
@@ -26,15 +34,26 @@ const sendForm = document.getElementById('send-form');
 const textInput = document.getElementById('text');
 const sendButton = sendForm.querySelector('button');
 
-const chatLog = new ChatLog();   // all conversations
-let current = null;              // name of the person whose chat is open (null = none yet)
+// ---- State. These are filled in by start() once we know the username ----
+let user = null;
+let chatLog = null;      // all conversations
+let outbox = null;       // my messages that are not confirmed yet
+let connection = null;
+let current = null;      // name of the person whose chat is open (null = none yet)
+const rtt = new RttTracker();
 
 // The words shown after each of my messages, depending on its status.
 const STATUS_WORDS = {
+  queued: ' (waiting for connection...)',
   sending: ' (sending...)',
   delivered: ' (delivered)',
-  offline: ' (not sent: offline)',
 };
+
+/** Shows the connection state in the top bar. The colour comes from the state's CSS class. */
+function showStatus(state, text) {
+  statusEl.className = state;
+  statusTextEl.textContent = user + ': ' + text;
+}
 
 /** Redraws the contact bar: one button per conversation. */
 function renderContacts() {
@@ -61,7 +80,9 @@ function renderLog() {
     if (entry.status === 'error') {
       addLine(entry.text, 'error');
     } else if (entry.mine) {
-      addLine(entry.text + (STATUS_WORDS[entry.status] || ''), 'mine');
+      // Messages not yet confirmed are shown faded, so you can see what is still waiting.
+      addLine(entry.text + (STATUS_WORDS[entry.status] || ''),
+              entry.status === 'delivered' ? 'mine' : 'mine pending');
     } else {
       addLine(entry.text, 'theirs');
     }
@@ -93,12 +114,11 @@ function openChat(peer) {
 /** Decides what to do with each message that arrives from the server. */
 function handleIncoming(msg) {
   if (msg.type === 'ack') {
-    // The server confirmed one of my messages: mark it delivered.
-    const entry = chatLog.find(msg.id);
-    if (entry) {
-      entry.status = 'delivered';
-      if (entry.peer === current) renderLog();
-    }
+    // The server confirmed one of my messages: it no longer needs to wait in the outbox.
+    outbox.remove(msg.id);
+    const entry = chatLog.setStatus(msg.id, 'delivered');
+    if (rtt.finish(msg.id) !== null) rttEl.textContent = rtt.summary();
+    if (entry && entry.peer === current) renderLog();
   } else if (msg.type === 'msg') {
     if (chatLog.has(msg.id)) return;           // already seen this message: ignore the repeat
     const peer = msg.from;
@@ -117,13 +137,36 @@ function handleIncoming(msg) {
   }
 }
 
-const connection = new Connection({
-  url: serverUrl,
-  user: user,
-  useMock: useMock,
-  onStatus: (state) => { statusEl.textContent = user + ': ' + state; },
-  onMessage: handleIncoming,
-});
+/** Called every time the connection opens: send again everything the server has not confirmed. */
+function resendOutbox() {
+  for (const msg of outbox.all()) {
+    rtt.cancel(msg.id);                        // its time would include the wait, so do not measure it
+    if (connection.send(msg)) chatLog.setStatus(msg.id, 'sending');
+  }
+  if (current !== null) renderLog();
+}
+
+/** Starts the app for this username: loads saved chats and outbox, then connects. */
+function start(name) {
+  user = name;
+  loginEl.style.display = 'none';
+  chatLog = new ChatLog('chat:' + user);
+  outbox = new Outbox(user);
+  if (useMock) MockServer.load(user);
+
+  connection = new Connection({
+    url: serverUrl,
+    user: user,
+    useMock: useMock,
+    onStatus: showStatus,
+    onMessage: handleIncoming,
+    onOpen: resendOutbox,
+  });
+
+  renderContacts();
+  renderLog();
+  connection.connect();
+}
 
 // "Start" pressed: open a conversation with the name that was typed.
 newChatForm.addEventListener('submit', (event) => {
@@ -134,22 +177,52 @@ newChatForm.addEventListener('submit', (event) => {
   openChat(name);
 });
 
-// "Send" pressed: build the message, show it as "sending", and send it.
+// "Send" pressed: save the message in the outbox, show it, and send it if we are connected.
 sendForm.addEventListener('submit', (event) => {
   event.preventDefault();      // stop the browser from reloading the page
   const body = textInput.value.trim();
   if (current === null || !body) return;
 
   const msg = makeMessage('msg', user, current, body);
-  const entry = { id: msg.id, peer: current, mine: true, text: body, status: 'sending' };
-  chatLog.add(entry);
-  if (!connection.send(msg)) {
-    entry.status = 'offline';  // not connected. Later this will go into an outbox and be resent.
+  chatLog.add({ id: msg.id, peer: current, mine: true, text: body, status: 'queued' });
+  outbox.add(msg);             // stays here until its ack arrives, even if the page is refreshed
+  if (connection.send(msg)) {
+    chatLog.setStatus(msg.id, 'sending');
+    rtt.start(msg.id);
   }
   textInput.value = '';
   renderLog();
 });
 
-renderContacts();
-renderLog();
-connection.connect();
+// "Join" pressed on the username screen.
+loginForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const name = loginName.value.trim();
+  if (!name) return;
+  localStorage.setItem('lastUser', name);
+  start(name);
+});
+
+// Test buttons, only shown with ?mock=1: simulate the network dropping and a friend writing.
+if (useMock) {
+  devTools.hidden = false;
+  offlineButton.addEventListener('click', () => {
+    const goOffline = !MockServer.offline;
+    MockServer.setOffline(goOffline);
+    offlineButton.textContent = goOffline ? 'Go online' : 'Go offline';
+    // Coming back online: fire the same event a phone's browser fires, so we reconnect right away.
+    if (!goOffline) window.dispatchEvent(new Event('online'));
+  });
+  bobButton.addEventListener('click', () => {
+    MockServer.push('bob', user, 'hi from bob at ' + new Date().toLocaleTimeString());
+  });
+}
+
+// Begin: take the username from the address (?user=alice) or ask for it.
+const userFromAddress = params.get('user');
+if (userFromAddress) {
+  start(userFromAddress);
+} else {
+  loginName.value = localStorage.getItem('lastUser') || '';
+  loginName.focus();
+}
