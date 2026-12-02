@@ -1,0 +1,129 @@
+/* Layout: a status bar, a contact bar, a scrolling message list, and a bottom send bar. */
+* { box-sizing: border-box; }
+
+/* Always use the light colours below, even if the phone is set to dark mode. */
+:root { color-scheme: light; }
+
+body {
+  background: #ffffff;
+  color: #111111;
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  height: 100dvh;            /* full screen height, even with the phone keyboard open */
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- Username screen ---- */
+#login {
+  position: fixed;
+  inset: 0;                  /* cover the whole screen */
+  z-index: 10;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 80%;
+  max-width: 320px;
+}
+
+/* ---- Top status bar. Its colour shows the connection state. ---- */
+#status {
+  padding: 10px 12px;
+  background: #1f2937;
+  color: #ffffff;
+  font-size: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#status.connected    { background: #166534; }   /* green */
+#status.connecting   { background: #92400e; }   /* amber */
+#status.disconnected { background: #b91c1c; }   /* red */
+
+#rtt { margin-left: 10px; font-size: 12px; opacity: 0.85; }
+
+#dev-tools button { font-size: 12px; padding: 4px 8px; }
+
+/* ---- Contact bar ---- */
+#contacts-bar {
+  padding: 6px 8px;
+  border-bottom: 1px solid #dddddd;
+}
+
+#contacts {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;          /* swipe sideways if there are many contacts */
+  margin-bottom: 6px;
+}
+
+#contacts button {
+  font-size: 14px;
+  padding: 6px 12px;
+  border: 1px solid #cccccc;
+  border-radius: 16px;
+  background: #ffffff;
+  white-space: nowrap;
+}
+
+#contacts button.active {    /* the conversation that is open right now */
+  background: #1f2937;
+  color: #ffffff;
+  border-color: #1f2937;
+}
+
+#contacts button.unread {    /* has messages you have not read yet */
+  font-weight: bold;
+  border-color: #2563eb;
+}
+
+#new-chat-form { display: flex; gap: 6px; }
+#new-name { flex: 1; }
+
+/* ---- Messages ---- */
+#log {
+  flex: 1;                   /* take all the space between the bars */
+  overflow-y: auto;          /* scroll when there are many messages */
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+}
+
+#log li {
+  margin: 6px 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  max-width: 85%;
+  overflow-wrap: anywhere;
+}
+
+#log li.mine    { background: #d1fae5; margin-left: auto; }  /* my messages: green, right side */
+#log li.pending { opacity: 0.6; }                            /* not confirmed by the server yet */
+#log li.theirs  { background: #e5e7eb; }                     /* other people: grey, left side */
+#log li.error   { background: #fee2e2; }                     /* errors: red */
+#log li.hint    { background: none; color: #6b7280; max-width: 100%; }
+
+/* ---- Bottom send bar ---- */
+#send-form {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid #dddddd;
+}
+
+#text { flex: 1; }
+
+/* 16px stops iPhone Safari from zooming the page when you tap an input. */
+input, button {
+  font-size: 16px;
+  padding: 10px;
+}
