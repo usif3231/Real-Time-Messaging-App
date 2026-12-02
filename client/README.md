@@ -48,12 +48,21 @@ How `hello` and `sync` carry the last seen `seq` is defined with Person 2's prot
 3. Remember the last `seq` seen and store it in `localStorage`.
 4. Ignore any incoming message whose `id` or `seq` is already shown, so nothing appears twice.
 
-## Planned files
+## Files
 
-- `connection.js`: connect, reconnect with backoff, send and receive
-- `outbox.js`: unacked messages saved in `localStorage` and resent
-- `chatlog.js`: one chat log per conversation
-- `ui.js`: screens, message bubbles, connection banner, round-trip-time readout
+Built:
+
+- `index.html`, `style.css`: the page and how it looks
+- `js/util.js`: unique ids, timestamps, building a message
+- `js/chatlog.js`: one separate chat log per person, with unread counts
+- `js/connection.js`: opens the WebSocket, sends `hello`, sends and receives
+- `js/mock-socket.js`: a fake in-page server for testing (`?mock=1`)
+- `js/app.js`: draws the contact bar and open chat, sends messages
+
+Planned:
+
+- `js/outbox.js`: unacked messages saved in `localStorage` and resent
+- Reconnect with backoff, connection banner and round-trip-time readout (in `connection.js` and `app.js`)
 
 ## How to run
 

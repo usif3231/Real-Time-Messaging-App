@@ -1,4 +1,4 @@
-/* Layout: a top bar, a scrolling message list, and a bottom send bar. */
+/* Layout: a status bar, a contact bar, a scrolling message list, and a bottom send bar. */
 * { box-sizing: border-box; }
 
 body {
@@ -16,8 +16,45 @@ body {
   font-size: 14px;
 }
 
+/* ---- Contact bar ---- */
+#contacts-bar {
+  padding: 6px 8px;
+  border-bottom: 1px solid #dddddd;
+}
+
+#contacts {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;          /* swipe sideways if there are many contacts */
+  margin-bottom: 6px;
+}
+
+#contacts button {
+  font-size: 14px;
+  padding: 6px 12px;
+  border: 1px solid #cccccc;
+  border-radius: 16px;
+  background: #ffffff;
+  white-space: nowrap;
+}
+
+#contacts button.active {    /* the conversation that is open right now */
+  background: #1f2937;
+  color: #ffffff;
+  border-color: #1f2937;
+}
+
+#contacts button.unread {    /* has messages you have not read yet */
+  font-weight: bold;
+  border-color: #2563eb;
+}
+
+#new-chat-form { display: flex; gap: 6px; }
+#new-name { flex: 1; }
+
+/* ---- Messages ---- */
 #log {
-  flex: 1;                   /* take all the space between the top and bottom bars */
+  flex: 1;                   /* take all the space between the bars */
   overflow-y: auto;          /* scroll when there are many messages */
   list-style: none;
   margin: 0;
@@ -35,7 +72,9 @@ body {
 #log li.mine   { background: #d1fae5; margin-left: auto; }  /* my messages: green, right side */
 #log li.theirs { background: #e5e7eb; }                      /* other people: grey, left side */
 #log li.error  { background: #fee2e2; }                      /* errors: red */
+#log li.hint   { background: none; color: #6b7280; max-width: 100%; }
 
+/* ---- Bottom send bar ---- */
 #send-form {
   display: flex;
   gap: 6px;
@@ -43,12 +82,10 @@ body {
   border-top: 1px solid #dddddd;
 }
 
+#text { flex: 1; }
+
 /* 16px stops iPhone Safari from zooming the page when you tap an input. */
-#send-form input,
-#send-form button {
+input, button {
   font-size: 16px;
   padding: 10px;
 }
-
-#to   { width: 28%; }
-#text { flex: 1; }
