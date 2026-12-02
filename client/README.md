@@ -50,20 +50,39 @@ How `hello` and `sync` carry the last seen `seq` is defined with Person 2's prot
 
 ## Files
 
-Built:
-
-- `index.html`, `style.css`: the page and how it looks
+- `index.html`, `style.css`: the page and how it looks (username screen, status bar, contact bar, chat, send bar)
 - `js/util.js`: unique ids, timestamps, building a message
-- `js/chatlog.js`: one separate chat log per person, with unread counts
-- `js/connection.js`: opens the WebSocket, sends `hello`, sends and receives
+- `js/chatlog.js`: one separate chat log per person, with unread counts, saved in `localStorage`
+- `js/outbox.js`: my messages that are not confirmed yet, saved in `localStorage`
+- `js/rtt.js`: measures round-trip time (send until ack) for the status bar and the report
+- `js/connection.js`: opens the WebSocket, sends `hello` and `sync`, reconnects automatically
 - `js/mock-socket.js`: a fake in-page server for testing (`?mock=1`)
-- `js/app.js`: draws the contact bar and open chat, sends messages
+- `js/app.js`: connects everything to the page, sends messages
 
-Planned:
+## What happens when the connection drops
 
-- `js/outbox.js`: unacked messages saved in `localStorage` and resent
-- Reconnect with backoff, connection banner and round-trip-time readout (in `connection.js` and `app.js`)
+1. The status bar turns red and shows when the next try will happen. The wait doubles after each failed try (1, 2, 4, 8, then 10 seconds). It also tries at once when the phone's network returns or the screen wakes up.
+2. A message sent while offline is saved in the outbox and shown faded as "waiting for connection".
+3. When the connection opens again the client sends `hello`, resends everything still in the outbox, then sends `sync` with the highest `seq` it has received.
+4. The server ignores any message `id` it already stored (and acks it again), so resending never creates a duplicate. The client also ignores any incoming message `id` it already shows.
+5. Chats, the outbox and the last `seq` are saved in `localStorage`, so a page refresh loses nothing.
+
+Only chat messages (`msg`) move the saved last `seq`. An `ack` carries the `seq` of my own message, and counting it could make the client skip a message that someone else sent me just before.
 
 ## How to run
 
-To be written once the server's protocol adapters exist.
+Without a server, using the fake server built into the page: open `client/index.html` in a browser with `?mock=1` on the end, for example
+
+`index.html?mock=1&user=alice`
+
+Leave out `&user=alice` to get the username screen. In mock mode two extra buttons appear in the top bar: "Go offline" / "Go online" (simulates the network dropping) and "Bob says hi" (a message arrives, even while offline). The fake server is meant for one user per browser tab.
+
+Against the real server: open the page served by the server, or add `?server=ws://<laptop-address>:<port>/<path>`. The exact address and path are still to be confirmed with Person 2.
+
+See `TESTING.md` for the test checklist and the near-vs-far Wi-Fi test.
+
+## Still waiting on Person 2
+
+- The real WebSocket address and path.
+- How `hello` and `sync` carry the last seen `seq`. The client currently puts it in the `seq` field.
+- The HTTP long-poll endpoints, needed for the WebSocket / HTTP protocol switch.
