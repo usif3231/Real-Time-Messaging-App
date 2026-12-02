@@ -2,20 +2,81 @@
  * mock-socket.js - a FAKE server that lives inside the page, for testing
  * before Person 2's real server adapters exist.
  *
+ * It behaves like the real server is supposed to:
+ *   - it gives every new message a sequence number and replies with an ack
+ *   - it ignores a message id it has already seen (but acks it again)
+ *   - it keeps messages for the user while they are offline
+ *   - when the client sends "sync", it replays everything after that seq
+ *
  * It has the same methods as a real WebSocket (send, close, onopen, onmessage,
  * onclose), so connection.js can use either one without changing.
- * What it does: when you send a "msg", it replies with an "ack", then sends
- * back an echo as if the recipient had answered.
  *
- * Turn it on by adding ?mock=1 to the page address.
+ * Turn it on by adding ?mock=1 to the page address. It is meant for ONE user
+ * per browser tab. Its memory is saved in localStorage so a page refresh does
+ * not make the fake server forget everything.
  */
+const MockServer = {
+  offline: false,   // true = pretend the network is down
+  nextSeq: 1,       // the next sequence number to hand out
+  seen: {},         // message id -> seq it was given, so repeats are not stored twice
+  mailbox: [],      // messages addressed to the user, kept even while they are offline
+  sockets: [],      // fake connections that are open right now
+  storageKey: null,
+
+  /** Loads the saved memory for this user (call once, before connecting). */
+  load(user) {
+    this.storageKey = 'mockServer:' + user;
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.storageKey));
+      if (saved) {
+        this.nextSeq = saved.nextSeq;
+        this.seen = saved.seen;
+        this.mailbox = saved.mailbox;
+      }
+    } catch (e) {
+      // Unreadable: start with a fresh fake server.
+    }
+  },
+
+  save() {
+    if (!this.storageKey) return;
+    localStorage.setItem(this.storageKey, JSON.stringify(
+      { nextSeq: this.nextSeq, seen: this.seen, mailbox: this.mailbox }));
+  },
+
+  /** Pretend the network goes down (true) or comes back (false). */
+  setOffline(flag) {
+    this.offline = flag;
+    if (flag) {
+      for (const socket of this.sockets.slice()) socket.close();   // drop every open connection
+    }
+  },
+
+  /** Stores a message for the user, and delivers it right away if a connection is open. */
+  push(from, to, body) {
+    const msg = {
+      v: 1, type: 'msg', id: uuid(), from: from, to: to,
+      seq: this.nextSeq++, ts: nowSeconds(), body: body
+    };
+    this.mailbox.push(msg);
+    this.save();
+    for (const socket of this.sockets) socket.deliver(msg);
+  },
+};
+
 class MockSocket {
   constructor(url) {
     this.url = url;
     this.readyState = 0;     // 0 = connecting, 1 = open, 3 = closed (same numbers as a real WebSocket)
-    this.nextSeq = 1;        // the fake server's counter for sequence numbers
     setTimeout(() => {       // pretend it takes 200 ms to connect
+      if (MockServer.offline) {
+        this.readyState = 3;                       // the network is down: the connection fails
+        if (this.onerror) this.onerror();
+        if (this.onclose) this.onclose();
+        return;
+      }
       this.readyState = 1;
+      MockServer.sockets.push(this);
       if (this.onopen) this.onopen();
     }, 200);
   }
@@ -23,28 +84,48 @@ class MockSocket {
   /** Called by connection.js when the client sends something. */
   send(text) {
     const msg = JSON.parse(text);
-    if (msg.type !== 'msg') return;   // ignore "hello" for now
 
-    // The server confirms receipt: an ack with the same id and a new seq.
-    setTimeout(() => this.deliver({
-      v: 1, type: 'ack', id: msg.id, from: 'server', to: null,
-      seq: this.nextSeq++, ts: nowSeconds(), body: ''
-    }), 100);
+    if (msg.type === 'sync') {
+      // Replay everything the client has not seen yet, oldest first.
+      for (const stored of MockServer.mailbox) {
+        if (stored.seq > msg.seq) this.deliver(stored);
+      }
+      return;
+    }
+    if (msg.type !== 'msg') return;   // "hello" needs no reply here
 
+    // A message id we have already stored: do not store it again, just ack it again.
+    if (msg.id in MockServer.seen) {
+      this.ack(msg.id, MockServer.seen[msg.id]);
+      return;
+    }
+
+    const seq = MockServer.nextSeq++;
+    MockServer.seen[msg.id] = seq;
+    MockServer.save();
+    this.ack(msg.id, seq);
     // The "recipient" answers with an echo of what they were sent.
+    setTimeout(() => MockServer.push(msg.to, msg.from, 'echo: ' + msg.body), 600);
+  }
+
+  /** Sends an ack to the client after a short delay, like a real network would. */
+  ack(id, seq) {
     setTimeout(() => this.deliver({
-      v: 1, type: 'msg', id: uuid(), from: msg.to, to: msg.from,
-      seq: this.nextSeq++, ts: nowSeconds(), body: 'echo: ' + msg.body
-    }), 600);
+      v: 1, type: 'ack', id: id, from: 'server', to: null,
+      seq: seq, ts: nowSeconds(), body: ''
+    }), 100);
   }
 
   close() {
+    if (this.readyState === 3) return;
     this.readyState = 3;
+    MockServer.sockets = MockServer.sockets.filter((s) => s !== this);
     if (this.onclose) this.onclose();
   }
 
-  /** Hands a message to the client the way a real WebSocket would. */
+  /** Hands a message to the client the way a real WebSocket would (only while open). */
   deliver(message) {
-    if (this.onmessage) this.onmessage({ data: JSON.stringify(message) });
+    if (this.readyState !== 1 || !this.onmessage) return;
+    this.onmessage({ data: JSON.stringify(message) });
   }
 }
