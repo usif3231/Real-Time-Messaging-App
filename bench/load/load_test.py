@@ -1,10 +1,4 @@
-"""
-Load-testing and protocol comparison benchmark for CSEN 503.
-
-Measures throughput (messages/sec), average latency (ms), and P95 latency (ms)
-for both WebSocket (/ws) and HTTP Long-Polling (/send + /poll) adapters,
-and appends results to bench/load/results.csv.
-"""
+"""Load-testing & protocol comparison benchmark (WebSocket vs HTTP Long-Polling)."""
 
 import asyncio
 import csv
@@ -16,92 +10,70 @@ import uuid
 import aiohttp
 
 
+def _make_frame(frame_type: str, sender: str, to: str | None, body: str = "", msg_id: str | None = None) -> dict:
+    return {
+        "v": 1, "type": frame_type, "id": msg_id or str(uuid.uuid4()),
+        "from": sender, "to": to, "seq": 0, "ts": int(time.time()), "body": body,
+    }
+
+
 async def run_ws_client(
-    session: aiohttp.ClientSession,
-    ws_url: str,
-    client_id: int,
-    messages_per_client: int,
-    latencies_ms: list[float],
+    session: aiohttp.ClientSession, ws_url: str, client_id: int,
+    messages_per_client: int, latencies_ms: list[float],
 ) -> int:
-    """Connect one simulated WebSocket client and measure send-to-delivery latency."""
+    """Connect one WebSocket client and measure send-to-ack/delivery latency."""
     user = f"load_ws_user_{client_id}"
-    sent_count = 0
+    sent = 0
 
     async with session.ws_connect(ws_url) as ws:
-        await ws.send_str(json.dumps({"v": 1, "type": "hello", "user": user}))
-        hello_res = json.loads(await ws.receive_str())
-        if hello_res.get("type") != "hello_ok":
+        await ws.send_str(json.dumps(_make_frame("hello", user, None)))
+        if json.loads(await ws.receive_str()).get("type") != "hello_ok":
             return 0
 
         for i in range(messages_per_client):
+            msg_id = str(uuid.uuid4())
             t0 = time.perf_counter()
-            await ws.send_str(
-                json.dumps(
-                    {
-                        "v": 1,
-                        "type": "msg",
-                        "id": str(uuid.uuid4()),
-                        "from": user,
-                        "to": user,
-                        "ts": int(time.time()),
-                        "body": f"ws-bench-{client_id}-{i}",
-                    }
-                )
-            )
-            await ws.receive_str()
-            t1 = time.perf_counter()
-            latencies_ms.append((t1 - t0) * 1000.0)
-            sent_count += 1
+            await ws.send_str(json.dumps(_make_frame("msg", user, user, f"ws-bench-{client_id}-{i}", msg_id)))
 
-    return sent_count
+            # Wait for both the server ack and the delivered message
+            got_ack = got_msg = False
+            while not (got_ack and got_msg):
+                reply = json.loads(await ws.receive_str())
+                if reply.get("id") == msg_id:
+                    got_ack |= reply.get("type") == "ack"
+                    got_msg |= reply.get("type") == "msg"
+
+            latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+            sent += 1
+
+    return sent
 
 
 async def run_http_client(
-    session: aiohttp.ClientSession,
-    base_url: str,
-    client_id: int,
-    messages_per_client: int,
-    latencies_ms: list[float],
+    session: aiohttp.ClientSession, base_url: str, client_id: int,
+    messages_per_client: int, latencies_ms: list[float],
 ) -> int:
     """Simulate one HTTP client sending via POST /send and receiving via GET /poll."""
     user = f"load_http_user_{client_id}"
-    send_url = f"{base_url}/send"
-    poll_url = f"{base_url}/poll"
-    sent_count = 0
+    sent = 0
     last_seq = 0
 
     for i in range(messages_per_client):
+        msg_id = str(uuid.uuid4())
         t0 = time.perf_counter()
-        async with session.post(
-            send_url,
-            json={
-                "v": 1,
-                "type": "msg",
-                "id": str(uuid.uuid4()),
-                "from": user,
-                "to": user,
-                "ts": int(time.time()),
-                "body": f"http-bench-{client_id}-{i}",
-            },
-        ) as resp:
-            if resp.status != 200:
+        async with session.post(f"{base_url}/send", json=_make_frame("msg", user, user, f"http-bench-{client_id}-{i}", msg_id)) as resp:
+            if resp.status != 200 or (await resp.json()).get("type") != "ack":
                 continue
 
-        async with session.get(
-            poll_url, params={"user": user, "last_seq": last_seq, "timeout": 5}
-        ) as poll_resp:
+        async with session.get(f"{base_url}/poll", params={"user": user, "since": last_seq, "timeout": 5}) as poll_resp:
             if poll_resp.status == 200:
-                data = await poll_resp.json()
-                msgs = data.get("messages", [])
+                msgs = (await poll_resp.json()).get("messages", [])
                 if msgs and isinstance(msgs[-1], dict) and "seq" in msgs[-1]:
                     last_seq = msgs[-1]["seq"]
-                else:
-                    last_seq += len(msgs)
-                t1 = time.perf_counter()
-                latencies_ms.append((t1 - t0) * 1000.0)
-                sent_count += 1
+                latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+                sent += 1
 
-    return sent_count
+    return sent
 
 
 async def run_benchmark(
@@ -111,10 +83,7 @@ async def run_benchmark(
     output_csv: str = "bench/load/results.csv",
     protocol: str = "ws",
 ) -> dict:
-    """
-    Run N concurrent simulated clients using either 'ws' or 'http'
-    and append latency/throughput metrics to CSV.
-    """
+    """Run N concurrent clients on 'ws' or 'http' and append metrics to CSV."""
     protocol = protocol.lower()
     if protocol not in {"ws", "http"}:
         raise ValueError("protocol must be 'ws' or 'http'")
@@ -122,57 +91,27 @@ async def run_benchmark(
     ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
     latencies_ms: list[float] = []
 
-    start_time = time.perf_counter()
+    t_start = time.perf_counter()
     async with aiohttp.ClientSession() as session:
-        if protocol == "ws":
-            tasks = [
-                run_ws_client(session, ws_url, cid, messages_per_client, latencies_ms)
-                for cid in range(num_clients)
-            ]
-        else:
-            tasks = [
-                run_http_client(session, base_url, cid, messages_per_client, latencies_ms)
-                for cid in range(num_clients)
-            ]
-        counts = await asyncio.gather(*tasks)
-    total_time_s = max(time.perf_counter() - start_time, 1e-6)
+        runner = run_ws_client if protocol == "ws" else run_http_client
+        target = ws_url if protocol == "ws" else base_url
+        counts = await asyncio.gather(
+            *(runner(session, target, cid, messages_per_client, latencies_ms) for cid in range(num_clients))
+        )
+    elapsed_s = max(time.perf_counter() - t_start, 1e-6)
 
     total_messages = sum(counts)
-    throughput = total_messages / total_time_s
+    throughput = total_messages / elapsed_s
     avg_ms = statistics.mean(latencies_ms) if latencies_ms else 0.0
-    p95_ms = (
-        sorted(latencies_ms)[int(0.95 * (len(latencies_ms) - 1))]
-        if latencies_ms
-        else 0.0
-    )
+    p95_ms = sorted(latencies_ms)[int(0.95 * (len(latencies_ms) - 1))] if latencies_ms else 0.0
 
     os.makedirs(os.path.dirname(output_csv), exist_ok=True)
-    file_exists = os.path.exists(output_csv)
+    new_file = not os.path.exists(output_csv)
     with open(output_csv, "a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        if not file_exists:
-            writer.writerow(
-                [
-                    "protocol",
-                    "clients",
-                    "msgs_per_client",
-                    "total_msgs",
-                    "throughput_msg_s",
-                    "avg_ms",
-                    "p95_ms",
-                ]
-            )
-        writer.writerow(
-            [
-                protocol,
-                num_clients,
-                messages_per_client,
-                total_messages,
-                round(throughput, 2),
-                round(avg_ms, 2),
-                round(p95_ms, 2),
-            ]
-        )
+        if new_file:
+            writer.writerow(["protocol", "clients", "msgs_per_client", "total_msgs", "throughput_msg_s", "avg_ms", "p95_ms"])
+        writer.writerow([protocol, num_clients, messages_per_client, total_messages, round(throughput, 2), round(avg_ms, 2), round(p95_ms, 2)])
 
     return {
         "protocol": protocol,
@@ -189,11 +128,8 @@ async def compare_protocols(
     messages_per_client: int = 10,
     output_csv: str = "bench/load/results.csv",
 ) -> dict[str, dict]:
-    """Run both WebSocket and HTTP benchmarks back-to-back for the PDF report."""
-    ws_metrics = await run_benchmark(
-        base_url, num_clients, messages_per_client, output_csv, protocol="ws"
-    )
-    http_metrics = await run_benchmark(
-        base_url, num_clients, messages_per_client, output_csv, protocol="http"
-    )
-    return {"ws": ws_metrics, "http": http_metrics}
+    """Run WebSocket and HTTP benchmarks back-to-back."""
+    return {
+        "ws": await run_benchmark(base_url, num_clients, messages_per_client, output_csv, protocol="ws"),
+        "http": await run_benchmark(base_url, num_clients, messages_per_client, output_csv, protocol="http"),
+    }
