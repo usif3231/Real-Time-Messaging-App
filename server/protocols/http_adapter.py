@@ -1,112 +1,111 @@
-"""
-HTTP Long-Polling protocol adapter (Protocol 2) for environments where
-WebSockets are unavailable or for side-by-side protocol benchmarking.
-"""
+"""HTTP Long-Polling protocol adapter (Protocol 2) using Person 1's Core API."""
 
 import asyncio
+from typing import Any
 from aiohttp import web
 from server.protocols.base import BaseProtocolAdapter
-from server.protocols.validation import parse_and_validate
+from server.protocols.validation import make_error, normalize_msg, parse_and_validate
 
 
-def _extract_token(request: web.Request, frame: dict | None = None) -> str | None:
-    """Extract an auth token from Authorization header, query string, or JSON body."""
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        return auth_header[7:].strip()
+def _extract_token(request: web.Request, frame: dict[str, Any] | None = None) -> str | None:
+    """Read an optional auth token from Bearer header, query string, or JSON body."""
+    auth = request.headers.get("Authorization", "")
+    if auth.startswith("Bearer "):
+        return auth[7:].strip()
     if request.query.get("token"):
-        return request.query.get("token").strip()
+        return request.query["token"].strip()
     if frame and isinstance(frame.get("token"), str):
         return frame["token"].strip()
     return None
 
 
 class HTTPAdapter(BaseProtocolAdapter):
-    """HTTP POST + Long-Polling adapter implementing BaseProtocolAdapter."""
+    """HTTP POST /send + GET /poll long-polling adapter."""
 
     @property
     def protocol_name(self) -> str:
         return "http-long-poll"
 
     def register_routes(self, app: web.Application) -> None:
-        """Mount the /send and /poll endpoints on the aiohttp application."""
         app.router.add_post("/send", self.handle_send)
         app.router.add_get("/poll", self.handle_poll)
 
     async def handle_send(self, request: web.Request) -> web.Response:
-        """Receive and route a JSON 'msg' frame over HTTP POST /send."""
-        raw_body = await request.text()
-        frame, err = parse_and_validate(raw_body)
-        if err:
-            return web.json_response({"v": 1, "type": "error", "reason": err}, status=400)
-
+        """Accept a JSON 'msg' frame via POST /send and return core's 'ack' frame."""
+        frame, err = parse_and_validate(await request.text())
+        if err or frame is None:
+            return web.json_response(make_error(err or "Invalid frame"), status=400)
         if frame["type"] != "msg":
-            return web.json_response(
-                {"v": 1, "type": "error", "reason": "POST /send only accepts 'msg' frames"},
-                status=400,
-            )
+            return web.json_response(make_error("POST /send only accepts 'msg' frames"), status=400)
 
-        sender = frame.get("from", "").strip()
+        sender = frame["from"].strip() if isinstance(frame.get("from"), str) else ""
         if not sender:
-            return web.json_response(
-                {"v": 1, "type": "error", "reason": "HTTP 'msg' frame requires 'from' field"},
-                status=400,
-            )
+            return web.json_response(make_error("HTTP 'msg' frame requires 'from' field"), status=400)
 
         core = request.app["core"]
-        token = _extract_token(request, frame)
-        if not await self.verify_auth(core, sender, token):
-            return web.json_response(
-                {"v": 1, "type": "error", "reason": "Authentication failed"}, status=401
-            )
+        if not await self.verify_auth(core, sender, _extract_token(request, frame)):
+            return web.json_response(make_error("Authentication failed"), status=401)
 
-        body = frame.get("body") if "body" in frame else frame["text"]
-        await core.handle_message(
-            sender=sender,
-            recipient=frame["to"].strip(),
-            text=body,
-        )
-        return web.json_response({"v": 1, "type": "send_ok"})
+        # Short-lived session so core.submit() can store, route, and return an ack
+        session = core.connect(sender, lambda _msg: None)
+        try:
+            ack = await core.submit(session, normalize_msg(frame, sender))
+        finally:
+            core.disconnect(session)
+
+        return web.json_response(ack)
 
     async def handle_poll(self, request: web.Request) -> web.Response:
-        """
-        HTTP Long-Polling endpoint: GET /poll?user=alice&last_seq=0&timeout=20
-        Returns immediately if unread messages exist; otherwise waits up to `timeout` seconds.
-        """
+        """Long-poll GET /poll?user=<name>&since=<seq>&timeout=<sec> (also accepts last_seq)."""
         user = request.query.get("user", "").strip()
         if not user:
-            return web.json_response(
-                {"v": 1, "type": "error", "reason": "Query parameter 'user' is required"},
-                status=400,
-            )
+            return web.json_response(make_error("Query parameter 'user' is required"), status=400)
 
+        since_raw = request.query.get("since", request.query.get("last_seq", "0"))
         try:
-            last_seq = int(request.query.get("last_seq", "0"))
-            timeout = float(request.query.get("timeout", "20"))
+            last_seq = int(since_raw)
+            timeout = max(0.0, float(request.query.get("timeout", "20")))
         except ValueError:
-            return web.json_response(
-                {"v": 1, "type": "error", "reason": "'last_seq' and 'timeout' must be numeric"},
-                status=400,
-            )
+            return web.json_response(make_error("'since'/'last_seq' and 'timeout' must be numeric"), status=400)
 
         core = request.app["core"]
-        token = _extract_token(request)
-        if not await self.verify_auth(core, user, token):
-            return web.json_response(
-                {"v": 1, "type": "error", "reason": "Authentication failed"}, status=401
-            )
+        if not await self.verify_auth(core, user, _extract_token(request)):
+            return web.json_response(make_error("Authentication failed"), status=401)
 
-        messages = await core.handle_sync(user, last_seq)
-        if messages:
-            return web.json_response({"v": 1, "type": "poll_res", "messages": messages})
+        arrived = asyncio.Event()
+        received: list[dict[str, Any]] = []
 
+        def on_deliver(msg: dict[str, Any]) -> None:
+            if msg.get("seq", 0) > last_seq:
+                received.append(msg)
+                arrived.set()
+
+        # Connect before sync() so no message can slip in between checking and waiting
+        session = core.connect(user, on_deliver)
         try:
-            await asyncio.wait_for(core.wait_for_message(user), timeout=timeout)
-            messages = await core.handle_sync(user, last_seq)
-        except asyncio.TimeoutError:
-            messages = []
+            missed = await core.sync(session, last_seq)
+            if missed:
+                return web.json_response({"v": 1, "type": "poll_res", "messages": missed})
 
-        return web.json_response({"v": 1, "type": "poll_res", "messages": messages})
+            if timeout > 0:
+                try:
+                    await asyncio.wait_for(arrived.wait(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    pass
+
+            # Sort by seq and drop any duplicate id
+            seen: set[str] = set()
+            messages = []
+            for m in sorted(received, key=lambda x: x.get("seq", 0)):
+                mid = m.get("id")
+                if not isinstance(mid, str) or mid not in seen:
+                    if isinstance(mid, str):
+                        seen.add(mid)
+                    messages.append(m)
+
+            return web.json_response({"v": 1, "type": "poll_res", "messages": messages})
+        finally:
+            core.disconnect(session)
 
 
 _default_http_adapter = HTTPAdapter()
