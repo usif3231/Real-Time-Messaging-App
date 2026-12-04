@@ -1,0 +1,4 @@
+protocol,sent,received,lost,loss_pct,out_of_order,handshake_ms,avg_ms,min_ms,p50_ms,p95_ms,max_ms,throughput_msg_s,payload_bytes
+TCP,300,300,0,0.0,0,12.785,0.093,0.067,0.086,0.132,0.609,8167.18,64
+UDP,300,300,0,0.0,0,0.0,0.089,0.06,0.077,0.144,0.685,8435.92,64
+UDP (5% loss),300,287,13,4.33,0,0.0,0.094,0.06,0.076,0.151,0.708,349.89,64
