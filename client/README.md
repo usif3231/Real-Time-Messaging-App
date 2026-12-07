@@ -55,9 +55,23 @@ How `hello` and `sync` carry the last seen `seq` is defined with Person 2's prot
 - `js/chatlog.js`: one separate chat log per person, with unread counts, saved in `localStorage`
 - `js/outbox.js`: my messages that are not confirmed yet, saved in `localStorage`
 - `js/rtt.js`: measures round-trip time (send until ack) for the status bar and the report
-- `js/connection.js`: opens the WebSocket, sends `hello` and `sync`, reconnects automatically
-- `js/mock-socket.js`: a fake in-page server for testing (`?mock=1`)
+- `js/connection.js`: opens the connection with the chosen protocol, sends `hello` and `sync`, reconnects automatically
+- `js/http-socket.js`: the HTTP long-poll protocol, built to look like a WebSocket so `connection.js` treats both the same
+- `js/mock-socket.js`: a fake in-page server for testing (`?mock=1`), for both protocols
 - `js/app.js`: connects everything to the page, sends messages
+
+## Two protocols
+
+The drop-down in the top bar switches between them (the choice is remembered; `?protocol=http` also selects it). Switching reconnects at once and resets the round-trip statistics, so the two can be compared fairly.
+
+| | WebSocket | HTTP long-poll |
+| --- | --- | --- |
+| Connection | One permanent connection to `ws://<host>:8080/ws` | None; separate HTTP requests |
+| Sending | A `msg` frame on the socket | `POST /send` with the `msg` as JSON; the reply is the `ack` |
+| Receiving | The server pushes frames | `GET /poll?user=..&since=<seq>&timeout=20` is held open until a message arrives, then the client asks again |
+| Missed messages | `sync` frame | `since` in the next `/poll` |
+
+In `js/http-socket.js` the `since` value only moves forward when a chat `msg` arrives, never on an `ack`, for the same reason as above. The HTTP address is `http://<host>:8080`, or `?http=http://<host>:<port>`.
 
 ## What happens when the connection drops
 
@@ -85,4 +99,4 @@ See `TESTING.md` for the test checklist and the near-vs-far Wi-Fi test.
 
 - The real WebSocket address and path.
 - How `hello` and `sync` carry the last seen `seq`. The client currently puts it in the `seq` field.
-- The HTTP long-poll endpoints, needed for the WebSocket / HTTP protocol switch.
+- Confirming the HTTP long-poll paths and reply shape (`/send`, `/poll`, `poll_res` with a `messages` list) against the real adapter. They match the protocol document, but have only been tested against the fake server.
