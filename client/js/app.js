@@ -15,6 +15,10 @@ const params = new URLSearchParams(location.search);
 const useMock = params.has('mock');
 // TODO: confirm the real address and path with Person 2.
 const serverUrl = params.get('server') || 'ws://' + location.hostname + ':8080/ws';
+const httpBase = params.get('http') || 'http://' + location.hostname + ':8080';
+// Which protocol to use: chosen in the menu, remembered, or ?protocol=http in the address.
+let protocol = params.get('protocol') || localStorage.getItem('protocol') || 'ws';
+if (protocol !== 'http') protocol = 'ws';
 
 // ---- The parts of the page we change ----
 const loginEl = document.getElementById('login');
@@ -23,6 +27,7 @@ const loginName = document.getElementById('login-name');
 const statusEl = document.getElementById('status');
 const statusTextEl = document.getElementById('status-text');
 const rttEl = document.getElementById('rtt');
+const protocolSelect = document.getElementById('protocol');
 const devTools = document.getElementById('dev-tools');
 const offlineButton = document.getElementById('dev-offline');
 const bobButton = document.getElementById('dev-bob');
@@ -156,6 +161,8 @@ function start(name) {
 
   connection = new Connection({
     url: serverUrl,
+    httpBase: httpBase,
+    protocol: protocol,
     user: user,
     useMock: useMock,
     onStatus: showStatus,
@@ -192,6 +199,16 @@ sendForm.addEventListener('submit', (event) => {
   }
   textInput.value = '';
   renderLog();
+});
+
+// Protocol menu: show the current choice, and switch when the user picks the other one.
+protocolSelect.value = protocol;
+protocolSelect.addEventListener('change', () => {
+  protocol = protocolSelect.value;
+  localStorage.setItem('protocol', protocol);
+  rtt.reset();                       // times from the old protocol must not mix with the new ones
+  rttEl.textContent = '';
+  if (connection) connection.setProtocol(protocol);
 });
 
 // "Join" pressed on the username screen.
