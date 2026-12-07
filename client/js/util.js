@@ -30,3 +30,6 @@ function nowSeconds() {
 function makeMessage(type, from, to, body, seq = 0) {
   return { v: 1, type: type, id: uuid(), from: from, to: to, seq: seq, ts: nowSeconds(), body: body };
 }
+
+/** Pauses for the given number of milliseconds (use with "await" inside an async function). */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
