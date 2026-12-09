@@ -54,39 +54,54 @@ def run_tcp_echo_server(
     stop_event: threading.Event,
     ready_event: threading.Event | None = None,
     bound_port_holder: list[int] | None = None,
+    error_holder: list[BaseException] | None = None,
 ) -> None:
     """Runs a simple TCP echo server that echoes each newline-framed message back."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind((host, port))
-        srv.listen(8)
-        srv.settimeout(0.2)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind((host, port))
+            srv.listen(8)
+            srv.settimeout(0.2)
 
-        actual_port = srv.getsockname()[1]
-        if bound_port_holder is not None:
-            bound_port_holder.append(actual_port)
+            actual_port = srv.getsockname()[1]
+            if bound_port_holder is not None:
+                bound_port_holder.append(actual_port)
+            if ready_event is not None:
+                ready_event.set()
+
+            while not stop_event.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+
+                with conn:
+                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    conn.settimeout(0.5)
+                    with conn.makefile("rb") as reader:
+                        while not stop_event.is_set():
+                            try:
+                                line = reader.readline()
+                            except socket.timeout:
+                                continue
+                            except OSError:
+                                break
+                            if not line:
+                                break
+                            try:
+                                conn.sendall(line)
+                            except OSError:
+                                break
+    except BaseException as exc:
+        if error_holder is not None:
+            error_holder.append(exc)
         if ready_event is not None:
             ready_event.set()
-
-        while not stop_event.is_set():
-            try:
-                conn, _ = srv.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-
-            with conn:
-                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                conn.settimeout(2.0)
-                reader = conn.makefile("rb")
-                try:
-                    for line in reader:
-                        if not line:
-                            break
-                        conn.sendall(line)
-                except OSError:
-                    pass
+        if error_holder is None:
+            raise
 
 
 def run_tcp_client(
@@ -97,6 +112,13 @@ def run_tcp_client(
     timeout_sec: float = 2.0,
 ) -> dict[str, Any]:
     """Connects over TCP, sends ``count`` test messages, and measures delay & loss."""
+    if count < 1:
+        raise ValueError("count must be >= 1")
+    if payload_bytes < 0:
+        raise ValueError("payload_bytes must be >= 0")
+    if timeout_sec <= 0:
+        raise ValueError("timeout_sec must be > 0")
+
     latencies_ms: list[float] = []
     received = 0
     lost = 0
@@ -112,30 +134,30 @@ def run_tcp_client(
         sock.connect((host, port))
         handshake_ms = (time.perf_counter() - t_conn0) * 1000.0
 
-        reader = sock.makefile("rb")
-        total_start = time.perf_counter()
+        with sock.makefile("rb") as reader:
+            total_start = time.perf_counter()
 
-        for seq in range(1, count + 1):
-            wire_msg = build_test_message(seq, payload_bytes)
-            t0 = time.perf_counter()
-            try:
-                sock.sendall(wire_msg)
-                reply_line = reader.readline()
-                t1 = time.perf_counter()
-                if not reply_line:
+            for seq in range(1, count + 1):
+                wire_msg = build_test_message(seq, payload_bytes)
+                t0 = time.perf_counter()
+                try:
+                    sock.sendall(wire_msg)
+                    reply_line = reader.readline()
+                    t1 = time.perf_counter()
+                    if not reply_line:
+                        lost += 1
+                        continue
+                    reply = json.loads(reply_line.decode("utf-8"))
+                    reply_seq = int(reply.get("seq", 0))
+                    if reply_seq < last_seq:
+                        out_of_order += 1
+                    last_seq = max(last_seq, reply_seq)
+                    latencies_ms.append((t1 - t0) * 1000.0)
+                    received += 1
+                except (socket.timeout, OSError, json.JSONDecodeError, ValueError):
                     lost += 1
-                    continue
-                reply = json.loads(reply_line.decode("utf-8"))
-                reply_seq = int(reply.get("seq", 0))
-                if reply_seq < last_seq:
-                    out_of_order += 1
-                last_seq = max(last_seq, reply_seq)
-                latencies_ms.append((t1 - t0) * 1000.0)
-                received += 1
-            except (socket.timeout, OSError, json.JSONDecodeError):
-                lost += 1
 
-        total_time_s = max(time.perf_counter() - total_start, 1e-6)
+            total_time_s = max(time.perf_counter() - total_start, 1e-6)
 
     return _summarize(
         protocol="TCP",
@@ -164,13 +186,22 @@ def run_tcp_benchmark(
         stop_event = threading.Event()
         ready_event = threading.Event()
         bound_port: list[int] = []
+        errors: list[BaseException] = []
         server_thread = threading.Thread(
             target=run_tcp_echo_server,
-            args=(host, port, stop_event, ready_event, bound_port),
+            args=(host, port, stop_event, ready_event, bound_port, errors),
             daemon=True,
         )
         server_thread.start()
-        ready_event.wait(timeout=2.0)
+        if not ready_event.wait(timeout=2.0):
+            stop_event.set()
+            raise RuntimeError("TCP echo server failed to start within 2 seconds")
+        if errors:
+            raise RuntimeError(f"TCP echo server failed to bind: {errors[0]}") from errors[0]
+        if not bound_port:
+            stop_event.set()
+            raise RuntimeError("TCP echo server started without a bound port")
+
         try:
             result = run_tcp_client(host, bound_port[0], count, payload_bytes, timeout_sec)
         finally:

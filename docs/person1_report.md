@@ -11,7 +11,7 @@
 - **No message loss & strict ordering (`seq` + `sync`):** `MessageStore.append()` assigns a strictly monotonic global sequence number (`seq`) under a lock and persists the message before acknowledging the sender. On reconnect, `core.sync(session, last_seq)` replays all messages involving that user with `seq > last_seq` in ascending `seq` order.
 - **Non-blocking, fault-isolated multi-client delivery (`_SessionDispatcher`):** Each active session has its own `asyncio.Queue` and background drain task. A slow, stalled, or dead recipient socket never blocks the sender or other clients, while per-session FIFO draining preserves message order.
 - **Graceful single-socket close (`disconnect`):** When one client closes a tab or loses Wi-Fi (or a send raises an exception), `disconnect(session)` cancels and removes only that `session_id` (supporting multiple devices per username) while all other connections continue uninterrupted.
-- **Automated verification (`server/core/test_core.py`):** 8/8 unit test suites pass, covering deduplication, monotonic ordering, offline reconnect replay, slow/failing client isolation, graceful single-session disconnect, multi-device mirroring, and live metrics.
+- **Automated verification (`server/core/test_core.py`):** 12/12 unit test suites pass, covering deduplication, monotonic ordering, offline reconnect replay, slow/failing client isolation, bounded-queue backpressure, graceful single-session disconnect, multi-device mirroring, input normalization, store immutability, and live metrics.
 
 ---
 

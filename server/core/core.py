@@ -86,23 +86,29 @@ class CoreStub(ServerCore):
 
 class _SessionDispatcher:
     """
-    Per-session FIFO async queue + background worker task.
+    Per-session bounded FIFO async queue + background worker task.
 
-    Guarantees two critical transport properties at the same time:
+    Guarantees three transport properties at the same time:
     1. Non-blocking: a slow or hung recipient socket never stalls the sender
        or any other connected client.
     2. Strict per-client ordering: messages queued for one client are always
        sent in exact FIFO sequence order.
+    3. Bounded memory: if a permanently stalled client fills its queue, only
+       that session is disconnected; messages remain safely in ``MessageStore``
+       for ordered replay on reconnect via ``sync(last_seq)``.
     """
 
     def __init__(
         self,
         session: Session,
         on_failure: Any,
+        max_queue_size: int = 4096,
     ) -> None:
         self._session = session
         self._on_failure = on_failure
-        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
+            maxsize=max(1, max_queue_size)
+        )
         self._task: asyncio.Task[None] | None = None
         self._closed: bool = False
 
@@ -110,7 +116,14 @@ class _SessionDispatcher:
         """Queues ``msg`` for asynchronous in-order delivery without blocking."""
         if self._closed:
             return
-        self._queue.put_nowait(msg)
+        try:
+            self._queue.put_nowait(msg)
+        except asyncio.QueueFull:
+            # Permanently stalled consumer: drop only this session; history is
+            # already persisted in MessageStore so it can sync() after reconnect.
+            self._on_failure(self._session)
+            return
+
         if self._task is None or self._task.done():
             loop = asyncio.get_running_loop()
             self._task = loop.create_task(self._drain())
@@ -118,14 +131,22 @@ class _SessionDispatcher:
     def close(self) -> None:
         """Marks the dispatcher closed and cancels any pending background send."""
         self._closed = True
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
+        task = self._task
+        if task is not None and not task.done():
+            try:
+                current = asyncio.current_task()
+            except RuntimeError:
+                current = None
+            if task is not current:
+                task.cancel()
 
     async def _drain(self) -> None:
         """Pops messages one by one and delivers them to the session's callback."""
         try:
             while not self._closed:
                 msg = await self._queue.get()
+                if self._closed:
+                    break
                 try:
                     result = self._session.send_fn(msg)
                     if inspect.isawaitable(result):
@@ -150,9 +171,17 @@ class MessagingCore(ServerCore):
     """
 
     STATS_WINDOW_SEC: float = 5.0
+    DEFAULT_MAX_QUEUE_SIZE: int = 4096
 
-    def __init__(self, store: MessageStore | None = None) -> None:
+    def __init__(
+        self,
+        store: MessageStore | None = None,
+        max_queue_size: int = DEFAULT_MAX_QUEUE_SIZE,
+    ) -> None:
+        if type(max_queue_size) is not int or max_queue_size < 1:
+            raise ValueError("max_queue_size must be a positive integer")
         self._store: MessageStore = store if store is not None else InMemoryStore()
+        self._max_queue_size: int = max_queue_size
         self._sessions_by_id: dict[str, Session] = {}
         self._sessions_by_user: dict[str, set[Session]] = {}
         self._dispatchers: dict[str, _SessionDispatcher] = {}
@@ -174,13 +203,15 @@ class MessagingCore(ServerCore):
         if not callable(send_fn):
             raise TypeError("send_fn must be callable")
 
-        session = Session(user=user, send_fn=send_fn)
+        clean_user = user.strip()
+        session = Session(user=clean_user, send_fn=send_fn)
         self._sessions_by_id[session.session_id] = session
         self._dispatchers[session.session_id] = _SessionDispatcher(
             session=session,
             on_failure=self.disconnect,
+            max_queue_size=self._max_queue_size,
         )
-        self._sessions_by_user.setdefault(user, set()).add(session)
+        self._sessions_by_user.setdefault(clean_user, set()).add(session)
         return session
 
     def disconnect(self, session: Session | None) -> None:
@@ -207,7 +238,7 @@ class MessagingCore(ServerCore):
     async def submit(self, session: Session, msg: dict[str, Any]) -> dict[str, Any]:
         """
         Handles an outgoing chat message:
-        1. Normalize missing envelope defaults (v, type, from, ts).
+        1. Normalize missing envelope defaults (v, type, id, from, to, ts, body).
         2. Skip repeated UUIDs (no duplicate storage or delivery), returning original ack.
         3. Assign next ``seq`` and store via ``MessageStore``.
         4. Push non-blockingly to every active session of the recipient (and
@@ -219,24 +250,41 @@ class MessagingCore(ServerCore):
         if not isinstance(msg, dict):
             raise TypeError("msg must be a dict")
 
-        msg_id = msg.get("id")
-        if not isinstance(msg_id, str) or not msg_id.strip():
+        raw_id = msg.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
             raise ValueError("msg['id'] must be a non-empty string")
+        msg_id = raw_id.strip()
 
         start = time.perf_counter()
 
-        # Work on a normalized copy so we don't surprise callers.
+        # Work on a normalized copy containing all 8 agreed envelope fields.
         normalized = dict(msg)
+        normalized["id"] = msg_id
         if not normalized.get("v"):
             normalized["v"] = PROTOCOL_VERSION
         if not normalized.get("type"):
             normalized["type"] = TYPE_MSG
-        if not normalized.get("from"):
-            normalized["from"] = session.user
-        if not normalized.get("ts"):
-            normalized["ts"] = int(time.time())
 
-        # Check for duplicate UUID before storing.
+        raw_from = normalized.get("from")
+        normalized["from"] = (
+            raw_from.strip()
+            if isinstance(raw_from, str) and raw_from.strip()
+            else session.user
+        )
+
+        raw_to = normalized.get("to")
+        if isinstance(raw_to, str):
+            normalized["to"] = raw_to.strip() or None
+        elif "to" not in normalized:
+            normalized["to"] = None
+
+        ts_val = normalized.get("ts")
+        if type(ts_val) not in (int, float) or ts_val <= 0:
+            normalized["ts"] = int(time.time())
+        if "body" not in normalized or normalized["body"] is None:
+            normalized["body"] = ""
+
+        # Check for duplicate UUID before storing (idempotent across reconnects/restarts).
         is_duplicate = self._store.has(msg_id)
         assigned_seq = self._store.append(normalized)
         normalized["seq"] = assigned_seq
@@ -246,19 +294,19 @@ class MessagingCore(ServerCore):
 
         # Push asynchronously to every online session of the recipient.
         recipient = normalized.get("to")
-        if isinstance(recipient, str) and recipient.strip():
+        if isinstance(recipient, str) and recipient:
             for target in list(self._sessions_by_user.get(recipient, ())):
                 self._enqueue_delivery(target, dict(normalized))
 
         # Mirror to sender's other devices (avoid double-delivery on self-chat).
-        sender = normalized.get("from")
-        if isinstance(sender, str) and sender != recipient:
+        sender = normalized["from"]
+        if sender != recipient:
             for other_device in list(self._sessions_by_user.get(sender, ())):
                 if other_device != session:
                     self._enqueue_delivery(other_device, dict(normalized))
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
-        payload_bytes = len(json.dumps(normalized).encode("utf-8"))
+        payload_bytes = len(json.dumps(normalized, default=str).encode("utf-8"))
         self._record_metric(payload_bytes, elapsed_ms)
 
         return make_ack(msg_id, assigned_seq)
@@ -273,8 +321,14 @@ class MessagingCore(ServerCore):
         """
         if session is None:
             raise ValueError("session must not be None")
+        if type(last_seq) is not int:
+            raise TypeError("last_seq must be an int")
 
-        missed = self._store.since(session.user, last_seq)
+        cursor = max(0, last_seq)
+        missed = sorted(
+            self._store.since(session.user, cursor),
+            key=lambda m: m.get("seq", 0),
+        )
         for m in missed:
             self._enqueue_delivery(session, dict(m))
         return missed

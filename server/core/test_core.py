@@ -3,7 +3,8 @@ Unit test suite for Person 1's server core (InMemoryStore + MessagingCore).
 
 Proves deduplication, strict sequence ordering, offline reconnect replay,
 graceful single-session disconnect, fault-isolated non-blocking delivery,
-concurrent multi-client safety, sync/async callback support, and live stats.
+concurrent multi-client safety, input validation, multi-device mirroring,
+backpressure protection, store immutability, and live stats.
 
 Run from the repo root (no third-party packages required):
     python -m server.core.test_core
@@ -13,7 +14,15 @@ import asyncio
 import time
 import uuid
 
-from server.core import InMemoryStore, MessagingCore, TYPE_ACK, TYPE_MSG
+from server.core import (
+    CoreStub,
+    InMemoryStore,
+    MessagingCore,
+    TYPE_ACK,
+    TYPE_ERROR,
+    TYPE_MSG,
+    make_error,
+)
 
 
 def make_msg(msg_id: str, sender: str, recipient: str, body: str) -> dict:
@@ -167,6 +176,7 @@ async def test_graceful_disconnect_and_multi_device() -> None:
         # Close bob_phone (and confirm duplicate disconnect is a safe no-op)
         core.disconnect(bob_phone)
         core.disconnect(bob_phone)
+        core.disconnect(None)
         assert core.stats()["active_connections"] == 3
 
         await core.submit(alice, make_msg("gd-1", "alice", "bob", "still here?"))
@@ -313,6 +323,149 @@ async def test_live_stats_counters() -> None:
     print("[PASS] 8. Live stats() counters")
 
 
+async def test_validation_normalization_and_stub() -> None:
+    """Invalid inputs raise clear errors; whitespace usernames/ids normalize cleanly."""
+    core = MessagingCore()
+    try:
+        for bad_user in ("", "   ", None):
+            try:
+                core.connect(bad_user, lambda m: None)  # type: ignore[arg-type]
+                raise AssertionError(f"Expected ValueError for user={bad_user!r}")
+            except ValueError:
+                pass
+        try:
+            core.connect("alice", "not_callable")  # type: ignore[arg-type]
+            raise AssertionError("Expected TypeError for non-callable send_fn")
+        except TypeError:
+            pass
+
+        got = asyncio.Event()
+        inbox: list[dict] = []
+
+        async def bob_send(m: dict) -> None:
+            inbox.append(m)
+            got.set()
+
+        alice = core.connect("  alice  ", lambda m: None)
+        bob = core.connect("  bob ", bob_send)
+        assert alice.user == "alice" and bob.user == "bob"
+
+        ack = await core.submit(alice, {"id": "  norm-1  ", "to": "  bob  ", "body": "trimmed"})
+        await asyncio.wait_for(got.wait(), timeout=2.0)
+        assert ack["id"] == "norm-1" and ack["seq"] == 1
+        assert inbox[0]["from"] == "alice" and inbox[0]["to"] == "bob" and inbox[0]["id"] == "norm-1"
+
+        for bad_seq in (True, False, "1", None):
+            try:
+                await core.sync(bob, bad_seq)  # type: ignore[arg-type]
+                raise AssertionError(f"Expected TypeError for last_seq={bad_seq!r}")
+            except TypeError:
+                pass
+
+        replayed = await core.sync(bob, -5)
+        assert len(replayed) == 1 and replayed[0]["id"] == "norm-1"
+
+        stub = CoreStub()
+        stub_s = stub.connect("u", lambda m: None)
+        assert (await stub.submit(stub_s, {"id": "x"}))["type"] == TYPE_ACK
+        assert await stub.sync(stub_s, 0) == []
+        assert stub.stats()["active_connections"] == 0
+        err = make_error("bad input")
+        assert err["type"] == TYPE_ERROR and err["body"] == "bad input"
+    finally:
+        core.close()
+    print("[PASS] 9. Input validation, whitespace normalization, and CoreStub")
+
+
+async def test_multi_device_mirroring_and_self_chat() -> None:
+    """Sender's other devices receive mirrored messages; self-chat delivers once."""
+    core = MessagingCore()
+    try:
+        alice_phone_inbox: list[dict] = []
+        alice_laptop_inbox: list[dict] = []
+        bob_inbox: list[dict] = []
+        mirrored = asyncio.Event()
+        self_got = asyncio.Event()
+
+        alice_phone = core.connect("alice", lambda m: (alice_phone_inbox.append(m), self_got.set()))
+        alice_laptop = core.connect("alice", lambda m: (alice_laptop_inbox.append(m), mirrored.set()))
+        core.connect("bob", lambda m: bob_inbox.append(m))
+
+        await core.submit(alice_phone, make_msg("md-1", "alice", "bob", "hi from phone"))
+        await asyncio.wait_for(mirrored.wait(), timeout=2.0)
+        await asyncio.sleep(0.05)
+
+        assert len(bob_inbox) == 1 and bob_inbox[0]["id"] == "md-1"
+        assert len(alice_laptop_inbox) == 1 and alice_laptop_inbox[0]["id"] == "md-1"
+        assert len(alice_phone_inbox) == 0
+
+        await core.submit(alice_phone, make_msg("md-2", "alice", "alice", "note to self"))
+        await asyncio.wait_for(self_got.wait(), timeout=2.0)
+        await asyncio.sleep(0.05)
+
+        assert [m["id"] for m in alice_phone_inbox] == ["md-2"]
+        assert [m["id"] for m in alice_laptop_inbox] == ["md-1", "md-2"]
+    finally:
+        core.close()
+    print("[PASS] 10. Multi-device mirroring and self-chat deduplication")
+
+
+async def test_backpressure_queue_overflow_isolation() -> None:
+    """A permanently stalled client hitting max_queue_size is dropped without losing history."""
+    store = InMemoryStore()
+    core = MessagingCore(store, max_queue_size=3)
+    try:
+        gate = asyncio.Event()
+        started_first = asyncio.Event()
+
+        async def hung_send(msg: dict) -> None:
+            started_first.set()
+            await gate.wait()
+
+        alice = core.connect("alice", lambda m: None)
+        core.connect("hung_bob", hung_send)
+
+        await core.submit(alice, make_msg("bp-1", "alice", "hung_bob", "m1"))
+        await asyncio.wait_for(started_first.wait(), timeout=2.0)
+        for i in range(2, 6):
+            await core.submit(alice, make_msg(f"bp-{i}", "alice", "hung_bob", f"m{i}"))
+
+        assert core.stats()["active_connections"] == 1
+        assert len(store) == 5
+
+        bob_recovered = core.connect("hung_bob", lambda m: None)
+        missed = await core.sync(bob_recovered, 0)
+        assert [m["seq"] for m in missed] == [1, 2, 3, 4, 5]
+        gate.set()
+    finally:
+        core.close()
+    print("[PASS] 11. Backpressure queue overflow isolation & recovery")
+
+
+async def test_in_memory_store_edge_cases() -> None:
+    """InMemoryStore fast-slice since(), copy immutability, and idempotency."""
+    store = InMemoryStore()
+    m1 = make_msg("s-1", "alice", "bob", "one")
+    m2 = make_msg("s-2", "bob", "charlie", "two")
+    m3 = make_msg("s-3", "charlie", "alice", "three")
+
+    assert store.append(m1) == 1
+    assert store.append(m2) == 2
+    assert store.append(m3) == 3
+    assert store.append(dict(m1)) == 1
+    assert store.has("s-1") and store.has("  s-1  ") and not store.has("") and not store.has(None)  # type: ignore[arg-type]
+
+    alice_all = store.since("alice", 0)
+    assert [m["seq"] for m in alice_all] == [1, 3]
+    assert [m["seq"] for m in store.since("alice", 1)] == [3]
+    assert store.since("alice", 3) == []
+    assert store.since("alice", 99) == []
+
+    alice_all[0]["body"] = "TAMPERED"
+    assert store.since("alice", 0)[0]["body"] == "one"
+    print("[PASS] 12. InMemoryStore fast-slice, copy immutability & idempotency")
+
+
 async def run_all_tests() -> None:
     await test_deduplication_no_duplicates()
     await test_strict_ordering()
@@ -322,7 +475,11 @@ async def run_all_tests() -> None:
     await test_non_blocking_slow_client()
     await test_concurrent_multi_client_delivery()
     await test_live_stats_counters()
-    print("\nALL PERSON 1 PYTHON CORE TESTS PASSED (8/8 suites)!")
+    await test_validation_normalization_and_stub()
+    await test_multi_device_mirroring_and_self_chat()
+    await test_backpressure_queue_overflow_isolation()
+    await test_in_memory_store_edge_cases()
+    print("\nALL PERSON 1 PYTHON CORE TESTS PASSED (12/12 suites)!")
 
 
 if __name__ == "__main__":

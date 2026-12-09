@@ -17,6 +17,7 @@ Usage:
 """
 
 import argparse
+import html
 import os
 from typing import Any
 
@@ -49,7 +50,12 @@ def generate_svg_chart(results: list[dict[str, Any]], output_svg: str) -> None:
     Generates a clean, zero-dependency SVG chart comparing Latency (ms) and
     Message Loss (%) side by side — ready to open in a browser during the demo.
     """
-    os.makedirs(os.path.dirname(output_svg), exist_ok=True)
+    if not results:
+        raise ValueError("results must not be empty")
+
+    parent = os.path.dirname(output_svg)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     width, height = 820, 380
     colors = ["#38bdf8", "#34d399", "#f97316"]
 
@@ -62,13 +68,14 @@ def generate_svg_chart(results: list[dict[str, Any]], output_svg: str) -> None:
 
     # ---- Left panel: Average & P95 RTT Latency (ms) ----
     lx, ly, lw, lh = 55, 80, 320, 210
-    group_w = lw / max(len(results), 1)
+    group_w = lw / len(results)
     for idx, r in enumerate(results):
         gx = lx + idx * group_w + 18
         bw = (group_w - 42) / 2
         avg_h = (r["avg_ms"] / max_lat) * lh
         p95_h = (r["p95_ms"] / max_lat) * lh
         col = colors[idx % len(colors)]
+        proto_label = html.escape(str(r["protocol"]))
 
         bars.append(
             f'<rect x="{gx:.1f}" y="{ly + lh - avg_h:.1f}" width="{bw:.1f}" height="{avg_h:.1f}" '
@@ -89,17 +96,18 @@ def generate_svg_chart(results: list[dict[str, Any]], output_svg: str) -> None:
         )
         bars.append(
             f'<text x="{gx + bw + 3:.1f}" y="{ly + lh + 34:.1f}" text-anchor="middle" '
-            f'fill="#f8fafc" font-size="12" font-weight="600">{r["protocol"]}</text>'
+            f'fill="#f8fafc" font-size="12" font-weight="600">{proto_label}</text>'
         )
 
     # ---- Right panel: Lost Messages (%) ----
     rx, ry, rw, rh = 455, 80, 320, 210
-    rgroup_w = rw / max(len(results), 1)
+    rgroup_w = rw / len(results)
     for idx, r in enumerate(results):
         bx = rx + idx * rgroup_w + 26
         bw = rgroup_w - 52
         loss_h = (r["loss_pct"] / max_loss) * rh
         col = colors[idx % len(colors)]
+        proto_label = html.escape(str(r["protocol"]))
 
         bars.append(
             f'<rect x="{bx:.1f}" y="{ry + rh - max(loss_h, 2):.1f}" width="{bw:.1f}" '
@@ -107,7 +115,7 @@ def generate_svg_chart(results: list[dict[str, Any]], output_svg: str) -> None:
             f'<text x="{bx + bw / 2:.1f}" y="{ry + rh - max(loss_h, 2) - 8:.1f}" text-anchor="middle" '
             f'fill="#e2e8f0" font-size="12" font-weight="600">{r["loss_pct"]:.1f}% ({r["lost"]})</text>'
             f'<text x="{bx + bw / 2:.1f}" y="{ry + rh + 24:.1f}" text-anchor="middle" '
-            f'fill="#f8fafc" font-size="12" font-weight="600">{r["protocol"]}</text>'
+            f'fill="#f8fafc" font-size="12" font-weight="600">{proto_label}</text>'
         )
 
     svg = (

@@ -46,6 +46,11 @@ async def run_single_step(
     Runs one isolated benchmark step against a fresh in-memory SQLite +
     MessagingCore server so earlier runs never skew later measurements.
     """
+    if num_clients < 1:
+        raise ValueError("num_clients must be >= 1")
+    if messages_per_client < 1:
+        raise ValueError("messages_per_client must be >= 1")
+
     store = SqliteMessageStore(":memory:")
     core = MessagingCore(store)
     app = create_app(core)
@@ -64,7 +69,7 @@ async def run_single_step(
             base_url=base_url,
             num_clients=num_clients,
             messages_per_client=messages_per_client,
-            output_csv=str(csv_path),
+            output_csv=str(csv_path.resolve()),
             protocol=protocol,
         )
         # Verify graceful cleanup: every benchmark client should disconnect cleanly.
@@ -86,6 +91,11 @@ async def run_scalability_suite(
     svg_path: Path = DEFAULT_SVG,
 ) -> list[dict[str, Any]]:
     """Runs both WebSocket and HTTP sweeps across every client count."""
+    if not client_counts or any(c < 1 for c in client_counts):
+        raise ValueError("client_counts must be a non-empty list of positive integers")
+    if messages_per_client < 1:
+        raise ValueError("messages_per_client must be >= 1")
+
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     if csv_path.exists():
         csv_path.unlink()
@@ -142,12 +152,10 @@ def write_svg_chart(
             f'<text x="{x0 + 18}" y="82" fill="#f8fafc" font-size="14" font-weight="700">{html.escape(title)}</text>',
         ]
 
-        # Plot area inside panel
         gx0, gy0 = x0 + 52, y0 + 18
         gw, gh = pw - 70, ph - 30
         top_val = max(max_val * 1.15, 1.0)
 
-        # Horizontal grid lines (4 ticks)
         for i in range(5):
             frac = i / 4
             yy = gy0 + gh - frac * gh
@@ -161,7 +169,6 @@ def write_svg_chart(
                 f'fill="#94a3b8" font-size="10">{label_val:.0f}</text>'
             )
 
-        # Grouped bars per client count
         n_groups = max(len(client_counts), 1)
         group_w = gw / n_groups
         bar_w = min(22.0, group_w * 0.34)
@@ -201,7 +208,6 @@ def write_svg_chart(
         '<rect width="100%" height="100%" fill="#0f172a"/>',
         '<text x="24" y="34" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="18" font-weight="700">'
         'CSEN 503 Scalability Benchmark: Real MessagingCore + SQLite (1 to 50 Clients)</text>',
-        # Legend
         '<rect x="700" y="20" width="12" height="12" rx="2" fill="#38bdf8"/>',
         '<text x="718" y="30" fill="#e2e8f0" font-family="system-ui,sans-serif" font-size="12">WebSocket</text>',
         '<rect x="795" y="20" width="12" height="12" rx="2" fill="#f59e0b"/>',

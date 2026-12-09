@@ -39,6 +39,8 @@ from typing import Any
 
 from bench.udp_tcp.tcp_bench import _summarize, append_csv
 
+MAX_UDP_PAYLOAD_BYTES = 60000  # stay safely below IPv4 65,507-byte datagram limit
+
 
 def build_test_message(seq: int, payload_bytes: int) -> bytes:
     """Builds a JSON datagram matching the exact same schema as tcp_bench.py."""
@@ -64,36 +66,48 @@ def run_udp_echo_server(
     drop_rate: float = 0.0,
     ready_event: threading.Event | None = None,
     bound_port_holder: list[int] | None = None,
+    error_holder: list[BaseException] | None = None,
 ) -> None:
     """Runs a simple UDP echo server with optional packet-drop simulation."""
-    rng = random.Random(42)  # fixed seed for reproducible report numbers
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as srv:
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind((host, port))
-        srv.settimeout(0.2)
+    if not (0.0 <= drop_rate <= 1.0):
+        raise ValueError("drop_rate must be between 0.0 and 1.0")
 
-        actual_port = srv.getsockname()[1]
-        if bound_port_holder is not None:
-            bound_port_holder.append(actual_port)
+    rng = random.Random(42)  # fixed seed for reproducible report numbers
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as srv:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind((host, port))
+            srv.settimeout(0.2)
+
+            actual_port = srv.getsockname()[1]
+            if bound_port_holder is not None:
+                bound_port_holder.append(actual_port)
+            if ready_event is not None:
+                ready_event.set()
+
+            while not stop_event.is_set():
+                try:
+                    data, client_addr = srv.recvfrom(65535)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+
+                # Simulate lossy wireless link when drop_rate > 0
+                if drop_rate > 0.0 and rng.random() < drop_rate:
+                    continue
+
+                try:
+                    srv.sendto(data, client_addr)
+                except OSError:
+                    pass
+    except BaseException as exc:
+        if error_holder is not None:
+            error_holder.append(exc)
         if ready_event is not None:
             ready_event.set()
-
-        while not stop_event.is_set():
-            try:
-                data, client_addr = srv.recvfrom(65535)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-
-            # Simulate lossy wireless link when drop_rate > 0
-            if drop_rate > 0.0 and rng.random() < drop_rate:
-                continue
-
-            try:
-                srv.sendto(data, client_addr)
-            except OSError:
-                pass
+        if error_holder is None:
+            raise
 
 
 def run_udp_client(
@@ -105,14 +119,21 @@ def run_udp_client(
     label: str = "UDP",
 ) -> dict[str, Any]:
     """Sends ``count`` UDP datagrams, waits for echoes, and measures delay & loss."""
+    if count < 1:
+        raise ValueError("count must be >= 1")
+    if payload_bytes < 0 or payload_bytes > MAX_UDP_PAYLOAD_BYTES:
+        raise ValueError(f"payload_bytes must be between 0 and {MAX_UDP_PAYLOAD_BYTES}")
+    if timeout_sec <= 0:
+        raise ValueError("timeout_sec must be > 0")
+
     latencies_ms: list[float] = []
     received = 0
     lost = 0
     out_of_order = 0
     last_seq = 0
+    seen_seqs: set[int] = set()
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(timeout_sec)
         server_addr = (host, port)
 
         # UDP is connectionless -> 0.0 ms handshake overhead
@@ -122,19 +143,50 @@ def run_udp_client(
         for seq in range(1, count + 1):
             datagram = build_test_message(seq, payload_bytes)
             t0 = time.perf_counter()
+            deadline = t0 + timeout_sec
+            matched = False
+
             try:
                 sock.sendto(datagram, server_addr)
-                reply_bytes, _ = sock.recvfrom(65535)
+            except OSError:
+                lost += 1
+                continue
+
+            # Drain any late/stale replies from earlier timed-out packets without
+            # desynchronizing the sequence window on jittery Wi-Fi links.
+            while True:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
+                try:
+                    reply_bytes, _ = sock.recvfrom(65535)
+                except (socket.timeout, OSError):
+                    break
+
                 t1 = time.perf_counter()
-                reply = json.loads(reply_bytes.decode("utf-8"))
-                reply_seq = int(reply.get("seq", 0))
-                if reply_seq < last_seq:
+                try:
+                    reply = json.loads(reply_bytes.decode("utf-8"))
+                    reply_seq = int(reply.get("seq", 0))
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                    continue
+
+                if reply_seq in seen_seqs:
+                    continue
+                seen_seqs.add(reply_seq)
+
+                if reply_seq < last_seq or (1 <= reply_seq < seq):
                     out_of_order += 1
                 last_seq = max(last_seq, reply_seq)
-                latencies_ms.append((t1 - t0) * 1000.0)
-                received += 1
-            except (socket.timeout, OSError, json.JSONDecodeError):
-                # No reply before timeout -> packet lost (UDP does not retransmit)
+
+                if reply_seq == seq:
+                    latencies_ms.append((t1 - t0) * 1000.0)
+                    received += 1
+                    matched = True
+                    break
+
+            if not matched:
+                # No matching reply before timeout -> packet lost (UDP does not retransmit)
                 lost += 1
 
         total_time_s = max(time.perf_counter() - total_start, 1e-6)
@@ -163,18 +215,30 @@ def run_udp_benchmark(
     csv_path: str | None = "bench/udp_tcp/results.csv",
 ) -> dict[str, Any]:
     """Runs UDP benchmark in 'both' (local self-test) or 'client' mode."""
-    label = "UDP" if drop_rate <= 0.0 else f"UDP ({int(drop_rate * 100)}% loss)"
+    if not (0.0 <= drop_rate <= 1.0):
+        raise ValueError("drop_rate must be between 0.0 and 1.0")
+
+    label = "UDP" if drop_rate <= 0.0 else f"UDP ({drop_rate * 100:g}% loss)"
     if mode == "both":
         stop_event = threading.Event()
         ready_event = threading.Event()
         bound_port: list[int] = []
+        errors: list[BaseException] = []
         server_thread = threading.Thread(
             target=run_udp_echo_server,
-            args=(host, port, stop_event, drop_rate, ready_event, bound_port),
+            args=(host, port, stop_event, drop_rate, ready_event, bound_port, errors),
             daemon=True,
         )
         server_thread.start()
-        ready_event.wait(timeout=2.0)
+        if not ready_event.wait(timeout=2.0):
+            stop_event.set()
+            raise RuntimeError("UDP echo server failed to start within 2 seconds")
+        if errors:
+            raise RuntimeError(f"UDP echo server failed to bind: {errors[0]}") from errors[0]
+        if not bound_port:
+            stop_event.set()
+            raise RuntimeError("UDP echo server started without a bound port")
+
         try:
             result = run_udp_client(
                 host, bound_port[0], count, payload_bytes, timeout_sec, label=label
