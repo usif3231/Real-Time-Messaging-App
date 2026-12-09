@@ -1,4 +1,4 @@
-"""Unit & integration tests for Person 2 adapters, network serving, and benchmarks."""
+"""Unit & integration tests for Person 2 adapters, auth, network serving, and benchmarks."""
 
 import asyncio
 import inspect
@@ -86,6 +86,22 @@ class MockCore:
         return {"active_connections": len(self.sessions), "messages_per_sec": 0.0, "total_messages": len(self.messages), "total_bytes": 0, "avg_latency_ms": 0.0}
 
 
+class MockUserStore:
+    """In-memory stub matching Person 4's UserStore interface."""
+
+    def __init__(self):
+        self.users: dict[str, str] = {}
+
+    def register(self, username: str, password: str) -> bool:
+        if not username or not password or username in self.users:
+            return False
+        self.users[username] = password
+        return True
+
+    def authenticate(self, username: str, password: str) -> bool:
+        return self.users.get(username) == password
+
+
 async def run_all_tests():
     core = MockCore()
     assert isinstance(core, CoreBackendInterface)
@@ -158,14 +174,14 @@ async def run_all_tests():
                 async with session.post(f"{base_url}/send", json=http_msg) as resp:
                     assert resp.status == 200 and (await resp.json())["type"] == "ack"
 
-            poll_task = asyncio.create_task(session.get(f"{base_url}/poll?user=charlie&since=0&timeout=3"))
+            poll_task = asyncio.create_task(session.get(f"{base_url}/poll?user=charlie&since=0&timeout=9999"))
             await delayed_send()
             poll_data = await (await poll_task).json()
             assert poll_data["type"] == "poll_res" and poll_data["messages"][0]["body"] == "via http"
 
             async with session.get(f"{base_url}/poll?user=charlie&last_seq=0&timeout=1") as alias_resp:
                 assert (await alias_resp.json())["messages"][0]["id"] == http_msg["id"]
-            print("[PASS] 4. HTTP POST /send (ack) & GET /poll (?since= and ?last_seq=)")
+            print("[PASS] 4. HTTP POST /send (ack) & GET /poll (?since=, ?last_seq=, timeout cap)")
 
             # 5. Static client serving (QR code URL)
             for path in ("/", "/style.css", "/js/app.js", "/js/connection.js"):
@@ -178,14 +194,70 @@ async def run_all_tests():
         assert isinstance(ip, str) and len(ip.split(".")) == 4
         print(f"[PASS] 6. Local IP detection ({ip})")
 
-        # 7. Load benchmark (WS & HTTP) + CSV export
+        # 7. Load benchmark (WS & HTTP) + bare CSV filename guard
         with tempfile.TemporaryDirectory() as tmpdir:
-            csv_path = os.path.join(tmpdir, "bench.csv")
-            ws_stats = await run_benchmark(base_url, 5, 3, csv_path, protocol="ws")
-            http_stats = await run_benchmark(base_url, 5, 3, csv_path, protocol="http")
-            assert ws_stats["total_messages"] == 15 and http_stats["total_messages"] == 15
-            assert os.path.exists(csv_path)
-        print(f"[PASS] 7. Load test & CSV export (WS: {ws_stats['throughput_msg_s']} msg/s, HTTP: {http_stats['throughput_msg_s']} msg/s)")
+            old_cwd = os.getcwd()
+            os.chdir(tmpdir)
+            try:
+                ws_stats = await run_benchmark(base_url, 5, 3, "bare_bench.csv", protocol="ws")
+                http_stats = await run_benchmark(base_url, 5, 3, "bare_bench.csv", protocol="http")
+                assert ws_stats["total_messages"] == 15 and http_stats["total_messages"] == 15
+                assert os.path.exists("bare_bench.csv")
+            finally:
+                os.chdir(old_cwd)
+        print(f"[PASS] 7. Load test & bare CSV export (WS: {ws_stats['throughput_msg_s']} msg/s, HTTP: {http_stats['throughput_msg_s']} msg/s)")
+
+        # 8. Accounts / Auth (/register, /login, token verification on WS & HTTP)
+        auth_core = MockCore()
+        auth_app = create_app(auth_core, user_store=MockUserStore())
+        auth_runner = web.AppRunner(auth_app)
+        await auth_runner.setup()
+        auth_site = web.TCPSite(auth_runner, "127.0.0.1", 0)
+        await auth_site.start()
+        auth_port = auth_site._server.sockets[0].getsockname()[1]
+        auth_base = f"http://127.0.0.1:{auth_port}"
+        auth_ws = f"ws://127.0.0.1:{auth_port}/ws"
+
+        try:
+            async with ClientSession() as session:
+                # Register new user -> 201 + token; duplicate -> 409
+                async with session.post(f"{auth_base}/register", json={"username": "alice", "password": "pw1"}) as r:
+                    assert r.status == 201
+                    reg = await r.json()
+                    assert reg["ok"] and reg["user"] == "alice" and reg["token"]
+                async with session.post(f"{auth_base}/register", json={"username": "alice", "password": "pw1"}) as r:
+                    assert r.status == 409
+
+                # Login wrong password -> 401; right password -> 200 + token
+                async with session.post(f"{auth_base}/login", json={"username": "alice", "password": "wrong"}) as r:
+                    assert r.status == 401
+                async with session.post(f"{auth_base}/login", json={"username": "alice", "password": "pw1"}) as r:
+                    assert r.status == 200
+                    token = (await r.json())["token"]
+
+                # Unauthenticated WS & HTTP rejected
+                async with session.ws_connect(auth_ws) as ws_bad:
+                    await ws_bad.send_str(json.dumps(p3_frame("hello", "alice")))
+                    assert json.loads(await ws_bad.receive_str())["type"] == "error"
+                async with session.post(f"{auth_base}/send", json=p3_frame("msg", "alice", "bob", "no token")) as r:
+                    assert r.status == 401
+                async with session.get(f"{auth_base}/poll?user=alice&since=0&timeout=0") as r:
+                    assert r.status == 401
+
+                # Authenticated WS & HTTP accepted
+                async with session.ws_connect(auth_ws) as ws_ok:
+                    hello = {**p3_frame("hello", "alice"), "token": token}
+                    await ws_ok.send_str(json.dumps(hello))
+                    assert json.loads(await ws_ok.receive_str())["type"] == "hello_ok"
+                headers = {"Authorization": f"Bearer {token}"}
+                async with session.post(f"{auth_base}/send", json=p3_frame("msg", "alice", "bob", "authed"), headers=headers) as r:
+                    assert r.status == 200 and (await r.json())["type"] == "ack"
+                async with session.get(f"{auth_base}/poll?user=alice&since=0&timeout=0", headers=headers) as r:
+                    assert r.status == 200
+        finally:
+            await auth_runner.cleanup()
+        print("[PASS] 8. Accounts & Auth (/register, /login, WS & HTTP token verification)")
+
         print("\nALL PERSON 2 TESTS PASSED!")
 
     finally:

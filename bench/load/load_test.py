@@ -1,5 +1,6 @@
 """Load-testing & protocol comparison benchmark (WebSocket vs HTTP Long-Polling)."""
 
+import argparse
 import asyncio
 import csv
 import json
@@ -105,7 +106,10 @@ async def run_benchmark(
     avg_ms = statistics.mean(latencies_ms) if latencies_ms else 0.0
     p95_ms = sorted(latencies_ms)[int(0.95 * (len(latencies_ms) - 1))] if latencies_ms else 0.0
 
-    os.makedirs(os.path.dirname(output_csv), exist_ok=True)
+    # Guard bare CSV filenames like "results.csv" where dirname is ""
+    parent = os.path.dirname(output_csv)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     new_file = not os.path.exists(output_csv)
     with open(output_csv, "a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -133,3 +137,23 @@ async def compare_protocols(
         "ws": await run_benchmark(base_url, num_clients, messages_per_client, output_csv, protocol="ws"),
         "http": await run_benchmark(base_url, num_clients, messages_per_client, output_csv, protocol="http"),
     }
+
+
+def _main() -> None:
+    parser = argparse.ArgumentParser(description="Benchmark WebSocket and HTTP Long-Polling adapters.")
+    parser.add_argument("--url", default="http://127.0.0.1:8080", help="Server base URL")
+    parser.add_argument("--clients", type=int, default=20, help="Concurrent simulated clients")
+    parser.add_argument("--messages", type=int, default=10, help="Messages per client")
+    parser.add_argument("--protocol", choices=["ws", "http", "both"], default="both", help="Protocol to test")
+    parser.add_argument("--csv", default="bench/load/results.csv", help="CSV output path")
+    args = parser.parse_args()
+
+    if args.protocol == "both":
+        results = asyncio.run(compare_protocols(args.url, args.clients, args.messages, args.csv))
+    else:
+        results = asyncio.run(run_benchmark(args.url, args.clients, args.messages, args.csv, args.protocol))
+    print(json.dumps(results, indent=2))
+
+
+if __name__ == "__main__":
+    _main()

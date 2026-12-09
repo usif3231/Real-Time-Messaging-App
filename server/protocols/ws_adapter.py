@@ -87,6 +87,9 @@ class WebSocketAdapter(BaseProtocolAdapter):
                     # core.sync() pushes each missed "type": "msg" frame directly via send_json
                     await core.sync(session, get_sync_seq(frame))
 
+        except ConnectionError:
+            # Abrupt disconnect (e.g., phone lost Wi-Fi mid-send); clean up in finally
+            pass
         finally:
             if session is not None:
                 core.disconnect(session)
