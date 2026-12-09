@@ -6,6 +6,8 @@ from aiohttp import web
 from server.protocols.base import BaseProtocolAdapter
 from server.protocols.validation import make_error, normalize_msg, parse_and_validate
 
+MAX_POLL_TIMEOUT = 60.0  # Upper bound so one /poll request cannot hang indefinitely
+
 
 def _extract_token(request: web.Request, frame: dict[str, Any] | None = None) -> str | None:
     """Read an optional auth token from Bearer header, query string, or JSON body."""
@@ -64,7 +66,7 @@ class HTTPAdapter(BaseProtocolAdapter):
         since_raw = request.query.get("since", request.query.get("last_seq", "0"))
         try:
             last_seq = int(since_raw)
-            timeout = max(0.0, float(request.query.get("timeout", "20")))
+            timeout = min(max(0.0, float(request.query.get("timeout", "20"))), MAX_POLL_TIMEOUT)
         except ValueError:
             return web.json_response(make_error("'since'/'last_seq' and 'timeout' must be numeric"), status=400)
 

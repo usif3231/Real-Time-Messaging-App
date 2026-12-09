@@ -1,10 +1,21 @@
 # CSEN 503 Messaging Wire Protocol (Person 2)
 
-## Transport Endpoints
+## Running the Server
+```bash
+pip install -r requirements.txt
+python -m server.main --host 0.0.0.0 --port 8080 --db chat.db
+```
+Pass `--no-auth` to run without login/token checks during local testing.
+
+## Transport & API Endpoints
 - **Static Web Client:** `GET /`, `GET /index.html`, `GET /style.css`, `GET /js/*` — Serves Person 3's mobile client.
-- **WebSocket (Primary):** `ws://<host>:8080/ws` — Full-duplex persistent connection.
-- **HTTP Send (Fallback):** `POST http://<host>:8080/send` — Submits a JSON `msg` frame and returns the server's `ack` frame.
-- **HTTP Long-Poll (Fallback):** `GET http://<host>:8080/poll?user=<name>&since=<int>&timeout=<sec>` — Waits for messages with `seq > since` (`last_seq` is also accepted as an alias for `since`).
+- **Accounts (Extra Feature 1):**
+  - `POST /register` — JSON `{"username": "alice", "password": "secret"}` -> `201` `{"ok": true, "user": "alice", "token": "<token>"}` (`409` if taken).
+  - `POST /login` — JSON `{"username": "alice", "password": "secret"}` -> `200` `{"ok": true, "user": "alice", "token": "<token>"}` (`401` if invalid).
+- **WebSocket (Primary):** `ws://<host>:8080/ws` — Full-duplex persistent connection. Pass auth token in `hello.token` or `?token=<token>`.
+- **HTTP Send (Fallback):** `POST http://<host>:8080/send` — Submits a JSON `msg` frame and returns the server's `ack` frame. Pass auth token via `Authorization: Bearer <token>`, `?token=<token>`, or `msg.token`.
+- **HTTP Long-Poll (Fallback):** `GET http://<host>:8080/poll?user=<name>&since=<int>&timeout=<sec>` — Waits for messages with `seq > since` (`last_seq` is also accepted; `timeout` is capped at 60s).
+- **Live Server Stats:** `GET /stats` (HTML dashboard) / `GET /stats?format=json` (JSON snapshot).
 
 ## Agreed JSON Envelope (Work Split Section 2)
 ```json
@@ -34,8 +45,8 @@
 | `error` | Server -> Client | `body` (and `reason`) | Invalid JSON, missing fields, auth error, or frame sent before `hello` |
 
 ```json
-// Client -> Server: hello
-{"v": 1, "type": "hello", "id": "uuid-1", "from": "alice", "to": null, "seq": 0, "ts": 1764000000, "body": ""}
+// Client -> Server: hello (include "token" when auth is enabled)
+{"v": 1, "type": "hello", "id": "uuid-1", "from": "alice", "to": null, "seq": 0, "ts": 1764000000, "body": "", "token": "<token>"}
 
 // Server -> Client: hello_ok
 {"v": 1, "type": "hello_ok", "id": "uuid-1", "from": "server", "to": "alice", "seq": 0, "ts": 1764000000, "body": "", "user": "alice"}

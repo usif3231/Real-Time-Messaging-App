@@ -4,6 +4,7 @@ from pathlib import Path
 import socket
 import qrcode
 from aiohttp import web
+from server.protocols.auth import register_auth_routes
 from server.protocols.ws_adapter import WebSocketAdapter
 from server.protocols.http_adapter import HTTPAdapter
 
@@ -39,13 +40,16 @@ def _file_handler(path: Path):
     return _serve
 
 
-def create_app(core, client_dir: Path | str | None = None) -> web.Application:
-    """Create the aiohttp app with Person 2 routes and Person 3's static web client."""
+def create_app(core, client_dir: Path | str | None = None, user_store=None) -> web.Application:
+    """Create the aiohttp app with protocol adapters, optional auth, and static web client."""
     app = web.Application()
     app["core"] = core
 
     WebSocketAdapter().register_routes(app)
     HTTPAdapter().register_routes(app)
+
+    if user_store is not None:
+        register_auth_routes(app, user_store, core)
 
     # Serve Person 3's client files without shadowing later API routes like /stats
     static_dir = Path(client_dir) if client_dir is not None else CLIENT_DIR
@@ -62,8 +66,8 @@ def create_app(core, client_dir: Path | str | None = None) -> web.Application:
     return app
 
 
-def run_server(core, host: str = "0.0.0.0", port: int = 8080) -> None:
+def run_server(core, host: str = "0.0.0.0", port: int = 8080, user_store=None) -> None:
     """Print the QR code and start the server on all network interfaces."""
-    app = create_app(core)
+    app = create_app(core, user_store=user_store)
     print_qr(port=port)
     web.run_app(app, host=host, port=port)
