@@ -7,6 +7,7 @@ average delivery latency in milliseconds.
 """
 
 from collections import deque
+import math
 import threading
 import time
 from typing import Any
@@ -37,12 +38,23 @@ class Metrics:
             self._active_connections = max(0, self._active_connections - 1)
 
     def message_delivered(self, num_bytes: int, latency_ms: float) -> None:
-        """Records a delivered message's byte size and latency."""
+        """Records a delivered message's byte size and latency (ignores non-finite values)."""
+        safe_bytes = (
+            0
+            if isinstance(num_bytes, bool) or not isinstance(num_bytes, (int, float)) or not math.isfinite(num_bytes)
+            else max(0, int(num_bytes))
+        )
+        if isinstance(latency_ms, bool) or not isinstance(latency_ms, (int, float)):
+            safe_latency = 0.0
+        else:
+            lat = float(latency_ms)
+            safe_latency = lat if (math.isfinite(lat) and lat >= 0.0) else 0.0
+
         now = time.monotonic()
         with self._lock:
             self._total_messages += 1
-            self._total_bytes += max(0, int(num_bytes))
-            self._total_latency_ms += max(0.0, float(latency_ms))
+            self._total_bytes += safe_bytes
+            self._total_latency_ms += safe_latency
             self._recent_delivery_times.append(now)
             self._prune_old_locked(now)
 
@@ -56,8 +68,9 @@ class Metrics:
             total = self._total_messages
             total_bytes = self._total_bytes
             total_latency = self._total_latency_ms
+            started_at = self._started_at
 
-        elapsed = max(0.001, min(self.WINDOW_SEC, now - self._started_at))
+        elapsed = max(0.001, min(self.WINDOW_SEC, now - started_at))
         msgs_per_sec = round(window_count / elapsed, 2)
         avg_latency = 0.0 if total == 0 else round(total_latency / total, 2)
 
@@ -68,6 +81,16 @@ class Metrics:
             "total_bytes": total_bytes,
             "avg_latency_ms": avg_latency,
         }
+
+    def reset(self) -> None:
+        """Resets all counters and the rolling throughput window."""
+        with self._lock:
+            self._started_at = time.monotonic()
+            self._active_connections = 0
+            self._total_messages = 0
+            self._total_bytes = 0
+            self._total_latency_ms = 0.0
+            self._recent_delivery_times.clear()
 
     def _prune_old_locked(self, now: float) -> None:
         cutoff = now - self.WINDOW_SEC

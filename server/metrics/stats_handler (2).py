@@ -30,16 +30,20 @@ class StatsHandler:
             source: Either a ``ServerCore`` instance exposing ``stats()``
                     or a ``Metrics`` instance exposing ``snapshot()``.
         """
-        if callable(getattr(source, "stats", None)):
-            self._get_stats: Callable[[], dict[str, Any]] = source.stats
-        elif callable(getattr(source, "snapshot", None)):
-            self._get_stats = source.snapshot
+        stats_fn = getattr(source, "stats", None)
+        snapshot_fn = getattr(source, "snapshot", None)
+        if callable(stats_fn):
+            self._get_stats: Callable[[], dict[str, Any]] = stats_fn
+        elif callable(snapshot_fn):
+            self._get_stats = snapshot_fn
         else:
             raise TypeError("source must expose a stats() or snapshot() method")
 
     async def handle(self, request: web.Request) -> web.Response:
         """Handles GET /stats in either HTML dashboard or raw JSON format."""
         raw = self._get_stats()
+        if not isinstance(raw, dict):
+            raw = {}
         snap = {str(k): _sanitize_value(v) for k, v in raw.items()}
 
         if self._wants_json(request):
@@ -57,9 +61,12 @@ class StatsHandler:
 
     @staticmethod
     def _wants_json(request: web.Request) -> bool:
-        if request.query.get("format", "").lower() == "json":
+        fmt = request.query.get("format", "").strip().lower()
+        if fmt == "json":
             return True
-        accept = request.headers.get("Accept", "")
+        if fmt == "html":
+            return False
+        accept = request.headers.get("Accept", "").lower()
         return "application/json" in accept and "text/html" not in accept
 
     @staticmethod
@@ -83,7 +90,7 @@ class StatsHandler:
             ".val{font-size:1.8rem;font-weight:700;margin-top:6px;color:#38bdf8}"
             "</style></head><body>"
             "<h1>Real-Time Server Stats</h1>"
-            '<div class="sub">Auto-refreshing every 1s &middot; '
+            '<div class="sub"><span id="poll_state">Auto-refreshing every 1s</span> &middot; '
             '<a href="/stats?format=json" style="color:#38bdf8">JSON</a></div>'
             '<div class="grid">'
             f'<div class="card"><div class="label">Active Connections</div><div class="val" id="active_connections">{val("active_connections", 0)}</div></div>'
@@ -94,10 +101,12 @@ class StatsHandler:
             "</div>"
             "<script>"
             "async function refresh(){"
-            "try{const r=await fetch('/stats?format=json');if(!r.ok)return;"
+            "const st=document.getElementById('poll_state');"
+            "try{const r=await fetch('/stats?format=json',{cache:'no-store'});if(!r.ok)throw new Error();"
             "const d=await r.json();"
-            "for(const k of Object.keys(d)){const el=document.getElementById(k);if(el)el.textContent=d[k];}}"
-            "catch(e){}}"
+            "for(const k of Object.keys(d)){const el=document.getElementById(k);if(el)el.textContent=d[k];}"
+            "if(st)st.textContent='Live · updated '+new Date().toLocaleTimeString();}"
+            "catch(e){if(st)st.textContent='Server unreachable · retrying...';}}"
             "setInterval(refresh,1000);"
             "</script></body></html>"
         )
