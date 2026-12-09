@@ -52,6 +52,7 @@ body {
 #rtt { margin-left: 10px; font-size: 12px; opacity: 0.85; }
 
 #dev-tools button { font-size: 12px; padding: 4px 8px; }
+#protocol { font-size: 14px; padding: 4px; }
 
 /* ---- Contact bar ---- */
 #contacts-bar {

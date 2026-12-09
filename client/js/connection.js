@@ -9,6 +9,9 @@
  * It knows nothing about the screen; app.js tells it what to do when
  * something happens.
  */
+// Names shown in the status bar for each protocol.
+const PROTOCOL_NAMES = { ws: 'WebSocket', http: 'HTTP long-poll' };
+
 class Connection {
   /**
    * @param {object}   options
@@ -19,8 +22,10 @@ class Connection {
    * @param {function} options.onMessage called with each message from the server
    * @param {function} options.onOpen    called each time the connection opens (app.js resends the outbox here)
    */
-  constructor({ url, user, useMock, onStatus, onMessage, onOpen }) {
+  constructor({ url, httpBase, protocol, user, useMock, onStatus, onMessage, onOpen }) {
     this.url = url;
+    this.httpBase = httpBase;   // e.g. http://192.168.1.5:8080, used by the HTTP protocol
+    this.protocol = protocol;   // 'ws' (WebSocket) or 'http' (long-polling)
     this.user = user;
     this.useMock = useMock;
     this.onStatus = onStatus;
@@ -56,14 +61,14 @@ class Connection {
     this.dropSocket();
     this.onStatus('connecting', 'connecting...');
 
-    const socket = this.useMock ? new MockSocket(this.url) : new WebSocket(this.url);
+    const socket = this.makeSocket();
     this.socket = socket;
 
     // The connection is open: introduce ourselves, resend what is unconfirmed, ask for what we missed.
     socket.onopen = () => {
       if (this.socket !== socket) return;      // an old socket we already replaced
       this.attempts = 0;
-      this.onStatus('connected', 'connected');
+      this.onStatus('connected', 'connected via ' + PROTOCOL_NAMES[this.protocol]);
       this.send(makeMessage('hello', this.user, null, '', this.lastSeq));
       this.onOpen();
       this.send(makeMessage('sync', this.user, null, '', this.lastSeq));
@@ -90,6 +95,23 @@ class Connection {
 
     socket.onclose = () => this.connectionLost(socket);
     socket.onerror = () => this.connectionLost(socket);   // a failed connection fires both; the second is ignored
+  }
+
+  /** Creates the right kind of socket for the chosen protocol (real or fake server). */
+  makeSocket() {
+    if (this.protocol === 'http') {
+      const fetchFn = this.useMock ? MockServer.fetch.bind(MockServer) : fetch.bind(window);
+      return new HttpSocket(this.httpBase, this.user, this.lastSeq, fetchFn);
+    }
+    return this.useMock ? new MockSocket(this.url) : new WebSocket(this.url);
+  }
+
+  /** Switches protocol (the user picked the other one in the menu) and reconnects at once. */
+  setProtocol(protocol) {
+    if (protocol === this.protocol) return;
+    this.protocol = protocol;
+    this.attempts = 0;
+    this.connect();
   }
 
   /** The connection closed or failed: forget it and plan another try. */

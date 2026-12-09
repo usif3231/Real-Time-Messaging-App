@@ -23,6 +23,11 @@
       <span id="status-text">Starting...</span>
       <span id="rtt"></span>
     </div>
+    <!-- Choose how the page talks to the server: WebSocket or HTTP long-polling. -->
+    <select id="protocol" aria-label="Protocol">
+      <option value="ws">WebSocket</option>
+      <option value="http">HTTP long-poll</option>
+    </select>
     <!-- Test buttons for the fake server. app.js shows them only when the address has ?mock=1. -->
     <div id="dev-tools" hidden>
       <button id="dev-offline" type="button">Go offline</button>
@@ -54,6 +59,7 @@
   <script src="js/outbox.js"></script>
   <script src="js/rtt.js"></script>
   <script src="js/mock-socket.js"></script>
+  <script src="js/http-socket.js"></script>
   <script src="js/connection.js"></script>
   <script src="js/app.js"></script>
 </body>

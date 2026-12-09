@@ -17,6 +17,8 @@ Run each test twice. With the fake server open `index.html?mock=1&user=alice`; w
 | 9 | Restart the server while the page is open | Page reconnects by itself and keeps working | | |
 | 10 | Lock the phone for a minute, then unlock | Page reconnects at once and shows what was missed | | |
 | 11 | Open the page on every phone type in the team | Layout fits, typing does not zoom the page, the keyboard does not hide the send bar | | |
+| 12 | Pick "HTTP long-poll" in the top-bar menu and repeat tests 1 to 4 | Same results; the status bar says "connected via HTTP long-poll" | yes | |
+| 13 | Switch between WebSocket and HTTP while chatting | Reconnects at once, no message lost or doubled, round-trip statistics start again | yes | |
 
 ## Near-vs-far Wi-Fi test (needs the real server)
 
@@ -34,3 +36,12 @@ This gives the "network conditions" result for the report.
 | Far | | 20 | |
 
 Note which phone and which Wi-Fi network were used.
+
+## WebSocket vs HTTP comparison (needs the real server)
+
+Stay in one place. Pick WebSocket, send 20 messages, note the average. Pick HTTP long-poll (the average resets), send 20 more, note the average.
+
+| Protocol | Messages | Average round-trip time (ms) |
+| --- | --- | --- |
+| WebSocket | 20 | |
+| HTTP long-poll | 20 | |
