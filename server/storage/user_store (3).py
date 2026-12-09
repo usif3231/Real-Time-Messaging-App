@@ -8,6 +8,7 @@ SHA-256 hashing, and constant-time digest comparison.
 import base64
 import hashlib
 import hmac
+import os
 import secrets
 import sqlite3
 import threading
@@ -20,11 +21,21 @@ class UserStore:
     def __init__(self, db_path: str = "chat.db") -> None:
         if not isinstance(db_path, str) or not db_path.strip():
             raise ValueError("db_path must be a non-empty string")
+        clean_path = db_path.strip()
+        is_memory = clean_path == ":memory:" or clean_path.startswith("file:")
+        if not is_memory:
+            parent = os.path.dirname(clean_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._closed = False
+        self._conn = sqlite3.connect(clean_path, check_same_thread=False, uri=clean_path.startswith("file:"))
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.execute("PRAGMA busy_timeout = 5000")
+            if not is_memory:
+                self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -50,8 +61,9 @@ class UserStore:
         ):
             return False
 
+        clean_user = username.strip()
         with self._lock:
-            if self._exists_locked(username):
+            if self._exists_locked(clean_user):
                 return False
 
             salt_bytes = secrets.token_bytes(16)
@@ -59,12 +71,17 @@ class UserStore:
             salt_b64 = base64.b64encode(salt_bytes).decode("ascii")
             hash_b64 = base64.b64encode(digest_bytes).decode("ascii")
 
-            self._conn.execute(
-                "INSERT INTO users(username, salt, hash) VALUES (?, ?, ?)",
-                (username, salt_b64, hash_b64),
-            )
-            self._conn.commit()
-            return True
+            try:
+                self._conn.execute(
+                    "INSERT INTO users(username, salt, hash) VALUES (?, ?, ?)",
+                    (clean_user, salt_b64, hash_b64),
+                )
+                self._conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                # Another connection registered the same username concurrently.
+                self._conn.rollback()
+                return False
 
     def authenticate(self, username: str, password: str) -> bool:
         """Verifies user credentials using constant-time digest comparison."""
@@ -76,16 +93,21 @@ class UserStore:
         ):
             return False
 
+        clean_user = username.strip()
         with self._lock:
             row = self._conn.execute(
                 "SELECT salt, hash FROM users WHERE username = ?",
-                (username,),
+                (clean_user,),
             ).fetchone()
             if row is None:
                 return False
 
-            salt_bytes = base64.b64decode(row["salt"])
-            expected_bytes = base64.b64decode(row["hash"])
+            try:
+                salt_bytes = base64.b64decode(row["salt"], validate=True)
+                expected_bytes = base64.b64decode(row["hash"], validate=True)
+            except (ValueError, TypeError):
+                return False
+
             actual_bytes = self._hash_bytes(password, salt_bytes)
             return hmac.compare_digest(expected_bytes, actual_bytes)
 
@@ -94,12 +116,20 @@ class UserStore:
         if not isinstance(username, str) or not username.strip():
             return False
         with self._lock:
-            return self._exists_locked(username)
+            return self._exists_locked(username.strip())
+
+    def __len__(self) -> int:
+        """Returns the total number of registered accounts."""
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+            return int(row["cnt"]) if row is not None else 0
 
     def close(self) -> None:
-        """Closes the underlying SQLite connection."""
+        """Idempotently closes the underlying SQLite connection."""
         with self._lock:
-            self._conn.close()
+            if not self._closed:
+                self._conn.close()
+                self._closed = True
 
     def __enter__(self) -> "UserStore":
         return self
