@@ -39,8 +39,6 @@ Every message, on both protocols, is this JSON (defined in `docs/protocol.md`):
 | `sync` | client to server | "Replay everything after this `seq`" |
 | `error` | server to client | Bad input, with a reason in `body` |
 
-How `hello` and `sync` carry the last seen `seq` is defined with Person 2's protocol adapters; this file will be updated when that is fixed.
-
 ## Delivery rules the client follows
 
 1. Create a unique `id` for every message and keep it in an outbox until its `ack` arrives.
@@ -101,9 +99,3 @@ Leave out `&user=alice` to get the username screen. In mock mode two extra butto
 Against the real server: open the page served by the server (for example `http://<laptop-address>:8080/`). The WebSocket endpoint defaults to `ws://<same-host>/ws`; the HTTP long-poll base defaults to the page origin. Optional `?server=...` and `?http=...` parameters override those defaults.
 
 See `TESTING.md` for the test checklist and the near-vs-far Wi-Fi test.
-
-## Still waiting on Person 2
-
-- The real WebSocket address and path.
-- How `hello` and `sync` carry the last seen `seq`. The client currently puts it in the `seq` field.
-- Confirming the HTTP long-poll paths and reply shape (`/send`, `/poll`, `poll_res` with a `messages` list) against the real adapter. They match the protocol document, but have only been tested against the fake server.
