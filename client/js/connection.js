@@ -22,15 +22,18 @@ class Connection {
    * @param {function} options.onMessage called with each message from the server
    * @param {function} options.onOpen    called each time the connection opens (app.js resends the outbox here)
    */
-  constructor({ url, httpBase, protocol, user, useMock, onStatus, onMessage, onOpen }) {
+  constructor({ url, httpBase, protocol, user, token, useMock, onStatus, onMessage, onOpen, onAuthFail }) {
     this.url = url;
     this.httpBase = httpBase;   // e.g. http://192.168.1.5:8080, used by the HTTP protocol
     this.protocol = protocol;   // 'ws' (WebSocket) or 'http' (long-polling)
     this.user = user;
+    this.token = token || null;
     this.useMock = useMock;
     this.onStatus = onStatus;
     this.onMessage = onMessage;
     this.onOpen = onOpen;
+    this.onAuthFail = onAuthFail;
+    this.stopped = false;
 
     this.socket = null;
     this.attempts = 0;          // failed tries in a row, used to lengthen the wait
@@ -43,10 +46,12 @@ class Connection {
 
     // Reconnect immediately when the phone gets its network back or the screen wakes up,
     // instead of waiting for the retry timer.
-    window.addEventListener('online', () => this.reconnectNow());
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') this.reconnectNow();
-    });
+    this.onlineHandler = () => this.reconnectNow(true);
+    this.visibleHandler = () => {
+      if (document.visibilityState === 'visible') this.reconnectNow(false);
+    };
+    window.addEventListener('online', this.onlineHandler);
+    document.addEventListener('visibilitychange', this.visibleHandler);
   }
 
   /** True if the connection is open and ready to send. */
@@ -56,6 +61,7 @@ class Connection {
 
   /** Opens a fresh connection and wires up what happens on each event. */
   connect() {
+    if (this.stopped) return;
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.dropSocket();
@@ -69,7 +75,9 @@ class Connection {
       if (this.socket !== socket) return;      // an old socket we already replaced
       this.attempts = 0;
       this.onStatus('connected', 'connected via ' + PROTOCOL_NAMES[this.protocol]);
-      this.send(makeMessage('hello', this.user, null, '', this.lastSeq));
+      const hello = makeMessage('hello', this.user, null, '', this.lastSeq);
+      if (this.token) hello.token = this.token;
+      this.send(hello);
       this.onOpen();
       this.send(makeMessage('sync', this.user, null, '', this.lastSeq));
     };
@@ -84,6 +92,10 @@ class Connection {
         console.warn('Ignored a message that is not valid JSON:', event.data);
         return;
       }
+      if (msg.type === 'error' && /authentication/i.test(String(msg.body || ''))) {
+        this.authFailed();
+        return;
+      }
       this.onMessage(msg);
       // Only chat messages move lastSeq. An ack carries the seq of MY message, and
       // counting it could make us skip a message someone else sent me before it.
@@ -93,7 +105,13 @@ class Connection {
       }
     };
 
-    socket.onclose = () => this.connectionLost(socket);
+    socket.onclose = (event) => {
+      if (event && event.code === 4001) {
+        if (this.socket === socket) this.authFailed();
+        return;
+      }
+      this.connectionLost(socket);
+    };
     socket.onerror = () => this.connectionLost(socket);   // a failed connection fires both; the second is ignored
   }
 
@@ -101,7 +119,7 @@ class Connection {
   makeSocket() {
     if (this.protocol === 'http') {
       const fetchFn = this.useMock ? MockServer.fetch.bind(MockServer) : fetch.bind(window);
-      return new HttpSocket(this.httpBase, this.user, this.lastSeq, fetchFn);
+      return new HttpSocket(this.httpBase, this.user, this.lastSeq, fetchFn, this.token);
     }
     return this.useMock ? new MockSocket(this.url) : new WebSocket(this.url);
   }
@@ -138,7 +156,13 @@ class Connection {
    * If we are not connected, try right now. If we look connected, ask for missed
    * messages anyway: a phone that slept may have missed some while the socket looked fine.
    */
-  reconnectNow() {
+  reconnectNow(force) {
+    if (this.stopped) return;
+    if (force) {
+      this.attempts = 0;
+      this.connect();
+      return;
+    }
     if (this.socket !== null && this.socket.readyState === 0) return;   // already connecting
     if (this.isOpen()) {
       this.send(makeMessage('sync', this.user, null, '', this.lastSeq));
@@ -146,6 +170,22 @@ class Connection {
     }
     this.attempts = 0;
     this.connect();
+  }
+
+  /** Stop reconnecting after logout or an expired/rejected session. */
+  authFailed() {
+    if (this.stopped) return;
+    this.stop();
+    if (this.onAuthFail) this.onAuthFail();
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.dropSocket();
+    window.removeEventListener('online', this.onlineHandler);
+    document.removeEventListener('visibilitychange', this.visibleHandler);
   }
 
   /** Detaches and closes the current socket so its late events cannot confuse us. */

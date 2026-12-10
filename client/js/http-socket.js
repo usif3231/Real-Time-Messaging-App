@@ -21,15 +21,24 @@ class HttpSocket {
    * @param {string}   user     this user's name
    * @param {number}   since    highest seq already received (we only ask for newer messages)
    * @param {function} fetchFn  the function that makes HTTP requests (the real fetch, or the fake server's)
+   * @param {string} token      bearer token issued by /login or /register
    */
-  constructor(base, user, since, fetchFn) {
+  constructor(base, user, since, fetchFn, token) {
     this.base = base;
     this.user = user;
     this.since = since;
     this.fetchFn = fetchFn;
+    this.token = token || null;
     this.readyState = 0;           // 0 = connecting, 1 = open, 3 = closed (same numbers as a WebSocket)
     this.pollController = null;    // lets us cancel the /poll request that is waiting
     this.open();
+  }
+
+  /** Adds the bearer token to authenticated HTTP requests. */
+  authHeaders(extra = {}) {
+    return this.token
+      ? Object.assign({}, extra, { Authorization: 'Bearer ' + this.token })
+      : extra;
   }
 
   /** The address of one /poll request. */
@@ -44,9 +53,16 @@ class HttpSocket {
    */
   async open() {
     try {
-      const response = await this.fetchFn(this.pollUrl(0));
+      const response = await this.fetchFn(this.pollUrl(0), {
+        headers: this.authHeaders(),
+      });
       const data = await response.json();
-      if (this.readyState === 3) return;            // closed while we were waiting
+      if (this.readyState === 3) return;
+      if (!response.ok || data.type === 'error') {
+        this.deliverAll([data]);
+        this.fail();
+        return;
+      }
       this.readyState = 1;
       if (this.onopen) this.onopen();
       this.deliverAll(data.messages || []);
@@ -63,11 +79,18 @@ class HttpSocket {
       this.pollController = controller;
       const startedAt = Date.now();
       try {
-        const response = await this.fetchFn(this.pollUrl(POLL_SECONDS), { signal: controller.signal });
+        const response = await this.fetchFn(this.pollUrl(POLL_SECONDS), {
+          signal: controller.signal,
+          headers: this.authHeaders(),
+        });
         const data = await response.json();
         if (this.readyState !== 1) return;
-        this.deliverAll(data.messages || (data.type === 'error' ? [data] : []));
-        if (data.type === 'error') { this.close(); return; }   // do not hammer a server that says no
+        if (!response.ok || data.type === 'error') {
+          this.deliverAll([data]);
+          this.fail();
+          return;
+        }
+        this.deliverAll(data.messages || []);   // do not hammer a server that says no
         // A server that answers at once with nothing would make this loop spin: slow it down.
         if (Date.now() - startedAt < 200) await sleep(200);
       } catch (e) {
@@ -98,11 +121,14 @@ class HttpSocket {
     try {
       const response = await this.fetchFn(this.base + '/send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(msg),
       });
       const reply = await response.json();
-      if (this.readyState === 1) this.deliverAll([reply]);
+      if (this.readyState === 1) {
+        this.deliverAll([reply]);
+        if (!response.ok || reply.type === 'error') this.fail();
+      }
     } catch (e) {
       this.close();    // could not reach the server: Connection reconnects and resends the outbox
     }

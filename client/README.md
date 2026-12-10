@@ -4,7 +4,7 @@ A mobile-friendly web chat client in plain HTML, CSS and JavaScript. It runs in 
 
 ## Message format
 
-Every message, on both protocols, is this JSON (defined in `server/core/Message.java`):
+Every message, on both protocols, is this JSON (defined in `docs/protocol.md`):
 
 ```json
 {
@@ -66,12 +66,12 @@ The drop-down in the top bar switches between them (the choice is remembered; `?
 
 | | WebSocket | HTTP long-poll |
 | --- | --- | --- |
-| Connection | One permanent connection to `ws://<host>:8080/ws` | None; separate HTTP requests |
+| Connection | One permanent connection to `ws://<host>/ws` | None; separate HTTP requests |
 | Sending | A `msg` frame on the socket | `POST /send` with the `msg` as JSON; the reply is the `ack` |
 | Receiving | The server pushes frames | `GET /poll?user=..&since=<seq>&timeout=20` is held open until a message arrives, then the client asks again |
 | Missed messages | `sync` frame | `since` in the next `/poll` |
 
-In `js/http-socket.js` the `since` value only moves forward when a chat `msg` arrives, never on an `ack`, for the same reason as above. The HTTP address is `http://<host>:8080`, or `?http=http://<host>:<port>`.
+In `js/http-socket.js` the `since` value only moves forward when a chat `msg` arrives, never on an `ack`, for the same reason as above. The HTTP address is `http://<host>`, or `?http=http://<host>:<port>`.
 
 ## What happens when the connection drops
 
@@ -83,6 +83,13 @@ In `js/http-socket.js` the `since` value only moves forward when a chat `msg` ar
 
 Only chat messages (`msg`) move the saved last `seq`. An `ack` carries the `seq` of my own message, and counting it could make the client skip a message that someone else sent me just before.
 
+## Accounts and authentication
+
+- On the real server, create an account with **Create account**, then log in with the same username and password on each device.
+- The client stores the issued bearer token in local storage and sends it with WebSocket `hello` frames and HTTP long-poll requests.
+- Tokens are held in server memory. If the server restarts, log in again when the client reports an expired session.
+- Mock mode (`?mock=1`) skips account authentication.
+
 ## How to run
 
 Without a server, using the fake server built into the page: open `client/index.html` in a browser with `?mock=1` on the end, for example
@@ -91,7 +98,7 @@ Without a server, using the fake server built into the page: open `client/index.
 
 Leave out `&user=alice` to get the username screen. In mock mode two extra buttons appear in the top bar: "Go offline" / "Go online" (simulates the network dropping) and "Bob says hi" (a message arrives, even while offline). The fake server is meant for one user per browser tab.
 
-Against the real server: open the page served by the server, or add `?server=ws://<laptop-address>:<port>/<path>`. The exact address and path are still to be confirmed with Person 2.
+Against the real server: open the page served by the server (for example `http://<laptop-address>:8080/`). The WebSocket endpoint defaults to `ws://<same-host>/ws`; the HTTP long-poll base defaults to the page origin. Optional `?server=...` and `?http=...` parameters override those defaults.
 
 See `TESTING.md` for the test checklist and the near-vs-far Wi-Fi test.
 

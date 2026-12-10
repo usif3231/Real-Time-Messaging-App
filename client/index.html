@@ -11,9 +11,12 @@
   <!-- Username screen. It covers the page until a name is entered. -->
   <div id="login">
     <form id="login-form">
-      <h1>Join the chat</h1>
-      <input id="login-name" placeholder="Your username" autocomplete="off">
-      <button type="submit">Join</button>
+      <h1 id="login-title">Welcome to the chat</h1>
+      <input id="login-name" placeholder="Username" autocomplete="username" required>
+      <input id="login-password" type="password" placeholder="Password" autocomplete="current-password" required>
+      <p id="login-error" role="alert" aria-live="polite"></p>
+      <button id="login-submit" type="submit">Log in</button>
+      <button id="register-button" type="button">Create account</button>
     </form>
   </div>
 
@@ -23,6 +26,7 @@
       <span id="status-text">Starting...</span>
       <span id="rtt"></span>
     </div>
+    <button id="logout" type="button" hidden>Log out</button>
     <!-- Choose how the page talks to the server: WebSocket or HTTP long-polling. -->
     <select id="protocol" aria-label="Protocol">
       <option value="ws">WebSocket</option>
@@ -34,6 +38,8 @@
       <button id="dev-bob" type="button">Bob says hi</button>
     </div>
   </header>
+
+  <div id="notice" role="status" aria-live="polite" hidden></div>
 
   <!-- Contact bar: one button per conversation, plus a box to start a new one. -->
   <nav id="contacts-bar">
@@ -49,7 +55,7 @@
 
   <!-- Bottom bar: the text and the Send button. It sends to the open conversation. -->
   <form id="send-form">
-    <input id="text" placeholder="Pick or start a chat first" autocomplete="off" disabled>
+    <textarea id="text" rows="1" placeholder="Pick or start a chat first" autocomplete="off" disabled></textarea>
     <button type="submit" disabled>Send</button>
   </form>
 
