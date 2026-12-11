@@ -20,44 +20,64 @@
     </form>
   </div>
 
-  <!-- Top bar: connection state (the colour changes too) and the round-trip time. -->
+  <!-- Top bar: mobile sidebar toggle, connection state, RTT, logout & protocol picker. -->
   <header id="status">
-    <div>
+    <div id="status-left">
+      <button id="menu-toggle" type="button" aria-label="Toggle registered users menu">&#9776; Users</button>
       <span id="status-text">Starting...</span>
       <span id="rtt"></span>
     </div>
-    <button id="logout" type="button" hidden>Log out</button>
-    <!-- Choose how the page talks to the server: WebSocket or HTTP long-polling. -->
-    <select id="protocol" aria-label="Protocol">
-      <option value="ws">WebSocket</option>
-      <option value="http">HTTP long-poll</option>
-    </select>
-    <!-- Test buttons for the fake server. app.js shows them only when the address has ?mock=1. -->
-    <div id="dev-tools" hidden>
-      <button id="dev-offline" type="button">Go offline</button>
-      <button id="dev-bob" type="button">Bob says hi</button>
+    <div id="status-right">
+      <button id="logout" type="button" hidden>Log out</button>
+      <!-- Choose how the page talks to the server: WebSocket or HTTP long-polling. -->
+      <select id="protocol" aria-label="Protocol">
+        <option value="ws">WebSocket</option>
+        <option value="http">HTTP long-poll</option>
+      </select>
+      <!-- Test buttons for the fake server. app.js shows them only when the address has ?mock=1. -->
+      <div id="dev-tools" hidden>
+        <button id="dev-offline" type="button">Go offline</button>
+        <button id="dev-bob" type="button">Bob says hi</button>
+      </div>
     </div>
   </header>
 
   <div id="notice" role="status" aria-live="polite" hidden></div>
 
-  <!-- Contact bar: one button per conversation, plus a box to start a new one. -->
-  <nav id="contacts-bar">
-    <div id="contacts"></div>
-    <form id="new-chat-form">
-      <input id="new-name" placeholder="Chat with..." autocomplete="off">
-      <button type="submit">Start</button>
-    </form>
-  </nav>
+  <!-- Main workspace: side menu of registered users + chat panel. -->
+  <div id="workspace">
+    <aside id="sidebar" aria-label="Registered users">
+      <div id="sidebar-header">
+        <span>Registered Users <span id="users-count">0</span></span>
+        <button id="sidebar-close" type="button" aria-label="Close users menu">&times;</button>
+      </div>
+      <div id="sidebar-search">
+        <input id="user-search" type="search" placeholder="Search users..." autocomplete="off">
+      </div>
+      <div id="users-list"></div>
+    </aside>
+    <div id="sidebar-backdrop" hidden></div>
 
-  <!-- The messages of the open conversation. app.js adds one <li> per message. -->
-  <ul id="log"></ul>
+    <main id="chat-main">
+      <!-- Contact bar: active conversations plus a quick Start input. -->
+      <nav id="contacts-bar">
+        <div id="contacts"></div>
+        <form id="new-chat-form">
+          <input id="new-name" placeholder="Chat with..." autocomplete="off">
+          <button type="submit">Start</button>
+        </form>
+      </nav>
 
-  <!-- Bottom bar: the text and the Send button. It sends to the open conversation. -->
-  <form id="send-form">
-    <textarea id="text" rows="1" placeholder="Pick or start a chat first" autocomplete="off" disabled></textarea>
-    <button type="submit" disabled>Send</button>
-  </form>
+      <!-- The messages of the open conversation. app.js adds one <li> per message. -->
+      <ul id="log"></ul>
+
+      <!-- Bottom bar: the text and the Send button. It sends to the open conversation. -->
+      <form id="send-form">
+        <textarea id="text" rows="1" placeholder="Pick a user from the menu to chat" autocomplete="off" disabled></textarea>
+        <button type="submit" disabled>Send</button>
+      </form>
+    </main>
+  </div>
 
   <!-- The scripts load in this order because each one uses the one before it. -->
   <script src="js/util.js"></script>

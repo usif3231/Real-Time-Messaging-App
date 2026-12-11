@@ -48,10 +48,17 @@ class HTTPAdapter(BaseProtocolAdapter):
         if not await self.verify_auth(core, sender, _extract_token(request, frame)):
             return web.json_response(make_error("Authentication failed"), status=401)
 
+        normalized = normalize_msg(frame, sender)
+        auth = request.app.get("auth")
+        if auth is not None and not auth.user_exists(normalized["to"]):
+            err_frame = make_error(f"User '{normalized['to']}' does not exist")
+            err_frame["id"] = normalized["id"]
+            return web.json_response(err_frame, status=404)
+
         # Short-lived session so core.submit() can store, route, and return an ack
         session = core.connect(sender, lambda _msg: None)
         try:
-            ack = await core.submit(session, normalize_msg(frame, sender))
+            ack = await core.submit(session, normalized)
         finally:
             core.disconnect(session)
 

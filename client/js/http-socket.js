@@ -127,7 +127,7 @@ class HttpSocket {
       const reply = await response.json();
       if (this.readyState === 1) {
         this.deliverAll([reply]);
-        if (!response.ok || reply.type === 'error') this.fail();
+        if (response.status === 401 || response.status >= 500) this.fail();
       }
     } catch (e) {
       this.close();    // could not reach the server: Connection reconnects and resends the outbox

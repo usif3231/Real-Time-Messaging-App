@@ -118,6 +118,14 @@ class UserStore:
         with self._lock:
             return self._exists_locked(username.strip())
 
+    def list_users(self) -> list[str]:
+        """Returns all registered usernames sorted alphabetically."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT username FROM users ORDER BY username ASC"
+            ).fetchall()
+            return [str(r["username"]) for r in rows]
+
     def __len__(self) -> int:
         """Returns the total number of registered accounts."""
         with self._lock:

@@ -354,6 +354,15 @@ class MessagingCore(ServerCore):
             "avg_latency_ms": avg_latency,
         }
 
+    def online_users(self) -> list[str]:
+        """Returns sorted usernames that currently have at least one active session."""
+        return sorted(self._sessions_by_user.keys())
+
+    @property
+    def db_id(self) -> str | None:
+        """Returns the persistent database instance UUID from the backing store, if any."""
+        return getattr(self._store, "db_id", None)
+
     def close(self) -> None:
         """Cancels all session dispatcher tasks and clears active sessions."""
         for dispatcher in list(self._dispatchers.values()):

@@ -1,5 +1,6 @@
 /**
- * app.js - joins the login screen, chat UI, local history and transport protocols.
+ * app.js - joins the login screen, registered-users sidebar, chat UI,
+ * auto-reset local cache detection, local history and transport protocols.
  */
 const params = new URLSearchParams(location.search);
 const useMock = params.has('mock');
@@ -17,6 +18,13 @@ const loginTitle = document.getElementById('login-title');
 const loginSubmit = document.getElementById('login-submit');
 const registerButton = document.getElementById('register-button');
 const logoutButton = document.getElementById('logout');
+const menuToggle = document.getElementById('menu-toggle');
+const sidebarEl = document.getElementById('sidebar');
+const sidebarClose = document.getElementById('sidebar-close');
+const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+const userSearchInput = document.getElementById('user-search');
+const usersListEl = document.getElementById('users-list');
+const usersCountEl = document.getElementById('users-count');
 const noticeEl = document.getElementById('notice');
 const statusEl = document.getElementById('status');
 const statusTextEl = document.getElementById('status-text');
@@ -40,7 +48,10 @@ let outbox = null;
 let connection = null;
 let current = null;
 let authMode = 'login';
+let registeredUsers = [];
+let usersTimer = null;
 const SESSION_KEY = 'chatSession';
+const DB_ID_KEY = 'serverDbId';
 const rtt = new RttTracker();
 
 const STATUS_WORDS = {
@@ -59,6 +70,99 @@ function showNotice(message) {
   noticeEl.hidden = !message;
 }
 
+function setSidebarOpen(open) {
+  sidebarEl.classList.toggle('open', open);
+  sidebarBackdrop.hidden = !open;
+  if (open && user && !useMock) refreshUsers();
+}
+
+function stopUsersPolling() {
+  if (usersTimer !== null) {
+    clearInterval(usersTimer);
+    usersTimer = null;
+  }
+}
+
+/**
+ * Deletes all locally cached chats, outboxes, sync cursors, and session tokens
+ * when the server reports a brand-new database instance ID (i.e. chat.db was reset).
+ */
+function clearAllLocalData(newDbId) {
+  const keysToRemove = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (
+      key === SESSION_KEY ||
+      key === 'lastUser' ||
+      (key && (key.startsWith('chat:') || key.startsWith('outbox:') || key.startsWith('lastSeq:')))
+    ) {
+      keysToRemove.push(key);
+    }
+  }
+  for (const key of keysToRemove) localStorage.removeItem(key);
+  if (newDbId) localStorage.setItem(DB_ID_KEY, newDbId);
+}
+
+function resetUiToLogin(message) {
+  stopUsersPolling();
+  if (connection) {
+    connection.stop();
+    connection = null;
+  }
+  user = null;
+  token = null;
+  current = null;
+  chatLog = null;
+  outbox = null;
+  registeredUsers = [];
+  rtt.reset();
+  rttEl.textContent = '';
+  contactsEl.textContent = '';
+  usersListEl.textContent = '';
+  usersCountEl.textContent = '0';
+  userSearchInput.value = '';
+  logEl.textContent = '';
+  textInput.value = '';
+  textInput.disabled = true;
+  sendButton.disabled = true;
+  setSidebarOpen(false);
+  showNotice('');
+  showStatus('disconnected', 'login required');
+  showLogin(message || '');
+}
+
+/**
+ * Compares the server's persistent db_id against what this browser last saw.
+ * If the database was deleted/recreated, wipes localStorage automatically.
+ * Returns true if a reset occurred.
+ */
+function syncServerDbId(remoteDbId) {
+  if (!remoteDbId || typeof remoteDbId !== 'string') return false;
+  const storedDbId = localStorage.getItem(DB_ID_KEY);
+  if (storedDbId && storedDbId !== remoteDbId) {
+    clearAllLocalData(remoteDbId);
+    loginName.value = '';
+    resetUiToLogin('Server data was reset — local cache cleared. Please register or log in.');
+    return true;
+  }
+  if (!storedDbId) {
+    localStorage.setItem(DB_ID_KEY, remoteDbId);
+  }
+  return false;
+}
+
+async function checkServerDbId() {
+  if (useMock) return false;
+  try {
+    const response = await fetch(httpBase + '/meta', { cache: 'no-store' });
+    if (!response.ok) return false;
+    const data = await response.json();
+    return syncServerDbId(data.db_id);
+  } catch (e) {
+    return false;
+  }
+}
+
 function showLogin(message) {
   authMode = 'login';
   loginTitle.textContent = 'Welcome to the chat';
@@ -72,8 +176,103 @@ function showLogin(message) {
   loginPassword.focus();
 }
 
+function renderUsersList() {
+  usersListEl.textContent = '';
+  if (!user || !chatLog) {
+    usersCountEl.textContent = '0';
+    return;
+  }
+
+  let source;
+  if (useMock) {
+    const mockNames = new Set(['bob', ...chatLog.peers()]);
+    mockNames.delete(user);
+    source = Array.from(mockNames).sort().map((name) => ({ username: name, online: true }));
+  } else {
+    source = registeredUsers.filter((u) => u.username !== user);
+  }
+
+  usersCountEl.textContent = String(source.length);
+  const query = userSearchInput.value.trim().toLowerCase();
+  const filtered = query
+    ? source.filter((u) => u.username.toLowerCase().includes(query))
+    : source;
+
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'users-empty';
+    empty.textContent = query ? 'No matching users.' : 'No other registered users yet.';
+    usersListEl.appendChild(empty);
+    return;
+  }
+
+  for (const entry of filtered) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'user-item';
+    const unread = chatLog.unread(entry.username);
+    if (entry.username === current) btn.classList.add('active');
+    if (unread > 0) btn.classList.add('unread');
+
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + (entry.online ? 'online' : 'offline');
+    dot.title = entry.online ? 'Online' : 'Offline';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'user-name';
+    nameSpan.textContent = entry.username;
+
+    btn.appendChild(dot);
+    btn.appendChild(nameSpan);
+
+    if (unread > 0) {
+      const badge = document.createElement('span');
+      badge.className = 'unread-badge';
+      badge.textContent = String(unread);
+      btn.appendChild(badge);
+    } else {
+      const stateSpan = document.createElement('span');
+      stateSpan.className = 'user-state';
+      stateSpan.textContent = entry.online ? 'online' : 'offline';
+      btn.appendChild(stateSpan);
+    }
+
+    btn.addEventListener('click', () => {
+      showNotice('');
+      openChat(entry.username);
+      setSidebarOpen(false);
+    });
+    usersListEl.appendChild(btn);
+  }
+}
+
+async function refreshUsers() {
+  if (useMock || !user || !token) return;
+  try {
+    const response = await fetch(httpBase + '/users', {
+      headers: { Authorization: 'Bearer ' + token },
+      cache: 'no-store',
+    });
+    if (response.status === 401) {
+      const wasReset = await checkServerDbId();
+      if (!wasReset && connection) connection.authFailed();
+      return;
+    }
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.db_id && syncServerDbId(data.db_id)) return;
+    if (Array.isArray(data.users)) {
+      registeredUsers = data.users;
+      renderUsersList();
+    }
+  } catch (e) {
+    // Offline: keep showing the last known list cleanly.
+  }
+}
+
 function renderContacts() {
   contactsEl.textContent = '';
+  if (!chatLog) return;
   for (const peer of chatLog.peers()) {
     const button = document.createElement('button');
     const unread = chatLog.unread(peer);
@@ -83,12 +282,13 @@ function renderContacts() {
     button.addEventListener('click', () => openChat(peer));
     contactsEl.appendChild(button);
   }
+  renderUsersList();
 }
 
 function renderLog() {
   logEl.textContent = '';
   if (current === null) {
-    addLine('Type a name above and press Start to begin a chat.', 'hint');
+    addLine('Select a registered user from the side menu (or type a username above) to begin a chat.', 'hint');
     return;
   }
   for (const entry of chatLog.messages(current)) {
@@ -123,6 +323,10 @@ function openChat(peer) {
 }
 
 function handleIncoming(msg) {
+  if (msg.type === 'hello_ok') {
+    if (msg.db_id) syncServerDbId(msg.db_id);
+    return;
+  }
   if (msg.type === 'ack') {
     outbox.remove(msg.id);
     const entry = chatLog.setStatus(msg.id, 'delivered');
@@ -155,9 +359,22 @@ function handleIncoming(msg) {
       if (connection) connection.authFailed();
       return;
     }
+    let updatedExisting = false;
+    if (msg.id) {
+      outbox.remove(msg.id);
+      rtt.cancel(msg.id);
+      const failed = chatLog.setStatus(msg.id, 'error');
+      if (failed) {
+        failed.text = failed.text + ' (not sent: ' + message + ')';
+        chatLog.save();
+        updatedExisting = true;
+      }
+    }
     showNotice(message);
     if (current !== null) {
-      chatLog.add({ id: uuid(), peer: current, mine: false, text: 'Error: ' + message, status: 'error' });
+      if (!updatedExisting) {
+        chatLog.add({ id: uuid(), peer: current, mine: false, text: 'Error: ' + message, status: 'error' });
+      }
       renderLog();
     }
   }
@@ -169,6 +386,7 @@ function resendOutbox() {
     if (connection.send(msg)) chatLog.setStatus(msg.id, 'sending');
   }
   if (current !== null) renderLog();
+  refreshUsers();
 }
 
 function start(name, sessionToken) {
@@ -191,21 +409,23 @@ function start(name, sessionToken) {
     onStatus: showStatus,
     onMessage: handleIncoming,
     onOpen: resendOutbox,
-    onAuthFail: () => {
+    onAuthFail: async () => {
+      const wasReset = await checkServerDbId();
+      if (wasReset) return;
       localStorage.removeItem(SESSION_KEY);
-      connection = null;
-      user = null;
-      token = null;
-      current = null;
-      showNotice('');
-      showLogin('Your session expired or was rejected. Please log in again.');
-      showStatus('disconnected', 'login required');
+      resetUiToLogin('Your session expired or was rejected. Please log in again.');
     },
   });
 
   renderContacts();
   renderLog();
   connection.connect();
+
+  stopUsersPolling();
+  if (!useMock) {
+    refreshUsers();
+    usersTimer = setInterval(refreshUsers, 3000);
+  }
 }
 
 async function authenticate(mode) {
@@ -228,6 +448,14 @@ async function authenticate(mode) {
     if (!response.ok || !data.ok || !data.token || !data.user) {
       loginError.textContent = data.body || data.message || 'Unable to authenticate.';
       return;
+    }
+    if (data.db_id) {
+      const storedDbId = localStorage.getItem(DB_ID_KEY);
+      if (storedDbId && storedDbId !== data.db_id) {
+        clearAllLocalData(data.db_id);
+      } else {
+        localStorage.setItem(DB_ID_KEY, data.db_id);
+      }
     }
     const session = { user: data.user, token: data.token };
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
@@ -263,27 +491,50 @@ registerButton.addEventListener('click', () => {
 });
 
 logoutButton.addEventListener('click', () => {
-  if (connection) connection.stop();
-  connection = null;
   localStorage.removeItem(SESSION_KEY);
-  user = null;
-  token = null;
-  current = null;
-  chatLog = null;
-  outbox = null;
-  contactsEl.textContent = '';
-  logEl.textContent = '';
-  textInput.value = '';
-  textInput.disabled = true;
-  sendButton.disabled = true;
+  resetUiToLogin('');
   showStatus('disconnected', 'logged out');
-  showLogin('');
 });
 
-newChatForm.addEventListener('submit', (event) => {
+menuToggle.addEventListener('click', () => {
+  setSidebarOpen(!sidebarEl.classList.contains('open'));
+});
+sidebarClose.addEventListener('click', () => setSidebarOpen(false));
+sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
+userSearchInput.addEventListener('input', renderUsersList);
+
+newChatForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const name = newNameInput.value.trim();
-  if (!name || name === user) return;
+  if (!name) return;
+  if (name === user) {
+    showNotice('You cannot start a chat with yourself.');
+    return;
+  }
+  if (!useMock) {
+    try {
+      const headers = token ? { Authorization: 'Bearer ' + token } : {};
+      const response = await fetch(
+        httpBase + '/users/exists?username=' + encodeURIComponent(name),
+        { headers: headers },
+      );
+      if (response.status === 401) {
+        if (connection) connection.authFailed();
+        return;
+      }
+      if (response.ok) {
+        const data = await response.json();
+        if (!data.exists) {
+          showNotice("User '" + name + "' does not exist.");
+          return;
+        }
+      }
+    } catch (error) {
+      showNotice("Cannot verify user '" + name + "' while offline.");
+      return;
+    }
+  }
+  showNotice('');
   newNameInput.value = '';
   openChat(name);
 });
@@ -339,11 +590,17 @@ if (useMock) {
 
 protocolSelect.value = protocol;
 
-// Restore a valid-looking session; the server will reject it if it was restarted.
-if (useMock) {
-  const userFromAddress = params.get('user') || localStorage.getItem('lastUser');
-  if (userFromAddress) start(userFromAddress, null);
-} else {
+// On startup: verify server db_id first so deleting/resetting chat.db wipes stale browser data automatically.
+async function boot() {
+  if (useMock) {
+    const userFromAddress = params.get('user') || localStorage.getItem('lastUser');
+    if (userFromAddress) start(userFromAddress, null);
+    return;
+  }
+
+  const wasReset = await checkServerDbId();
+  if (wasReset) return;
+
   try {
     const saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
     if (saved && typeof saved.user === 'string' && typeof saved.token === 'string') {
@@ -358,3 +615,5 @@ if (useMock) {
     showLogin('');
   }
 }
+
+boot();

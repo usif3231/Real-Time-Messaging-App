@@ -1,6 +1,7 @@
 """Main server entrypoint wiring Storage, Core, Protocols, Auth, Stats, and QR launch."""
 
 import argparse
+import os
 from aiohttp import web
 from server.core.core import MessagingCore
 from server.metrics.stats_handler import register_stats_routes
@@ -35,7 +36,15 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
     parser.add_argument("--db", default="chat.db", help="SQLite database path (default: chat.db)")
     parser.add_argument("--no-auth", action="store_true", help="Disable account login/token checks")
+    parser.add_argument("--reset", action="store_true", help="Delete existing DB files for a fresh start (auto-clears client caches)")
     args = parser.parse_args()
+
+    if args.reset and args.db != ":memory:" and not args.db.startswith("file:"):
+        for suffix in ("", "-wal", "-shm"):
+            target = args.db + suffix
+            if os.path.exists(target):
+                os.remove(target)
+        print(f"Reset database '{args.db}' — clients will automatically clear local cache.")
 
     app = build_app(db_path=args.db, enable_auth=not args.no_auth)
     print_qr(port=args.port)

@@ -51,6 +51,14 @@ def create_app(core, client_dir: Path | str | None = None, user_store=None) -> w
     if user_store is not None:
         register_auth_routes(app, user_store, core)
 
+    async def _handle_meta(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {"ok": True, "db_id": getattr(core, "db_id", None)},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    app.router.add_get("/meta", _handle_meta)
+
     # Serve Person 3's client files without shadowing later API routes like /stats
     static_dir = Path(client_dir) if client_dir is not None else CLIENT_DIR
     if static_dir.is_dir():

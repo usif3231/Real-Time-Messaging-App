@@ -10,6 +10,7 @@ import math
 import os
 import sqlite3
 import threading
+import uuid
 from typing import Any
 
 from server.core.store import MessageStore
@@ -63,7 +64,29 @@ class SqliteMessageStore(MessageStore):
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sender_seq ON messages(sender, seq)"
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS meta (
+                    key   TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            row = cur.execute("SELECT value FROM meta WHERE key = 'db_id'").fetchone()
+            if row is not None and row["value"]:
+                self._db_id = str(row["value"])
+            else:
+                self._db_id = str(uuid.uuid4())
+                cur.execute(
+                    "INSERT INTO meta(key, value) VALUES ('db_id', ?)",
+                    (self._db_id,),
+                )
             self._conn.commit()
+
+    @property
+    def db_id(self) -> str:
+        """Returns this database file's unique instance UUID (changes when DB is reset)."""
+        return self._db_id
 
     def append(self, msg: dict[str, Any]) -> int:
         """

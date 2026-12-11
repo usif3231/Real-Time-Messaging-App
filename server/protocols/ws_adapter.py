@@ -73,14 +73,21 @@ class WebSocketAdapter(BaseProtocolAdapter):
                     await send_json({
                         "v": 1, "type": "hello_ok", "id": frame.get("id") or str(uuid.uuid4()),
                         "from": "server", "to": user, "seq": 0, "ts": int(time.time()),
-                        "body": "", "user": user,
+                        "body": "", "user": user, "db_id": getattr(core, "db_id", None),
                     })
 
                 elif session is None or user is None:
                     await send_json(make_error("Must send 'hello' frame first"))
 
                 elif msg_type == "msg":
-                    ack = await core.submit(session, normalize_msg(frame, user))
+                    normalized = normalize_msg(frame, user)
+                    auth = request.app.get("auth")
+                    if auth is not None and not auth.user_exists(normalized["to"]):
+                        err_frame = make_error(f"User '{normalized['to']}' does not exist")
+                        err_frame["id"] = normalized["id"]
+                        await send_json(err_frame)
+                        continue
+                    ack = await core.submit(session, normalized)
                     await send_json(ack)
 
                 elif msg_type == "sync":

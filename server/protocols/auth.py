@@ -10,8 +10,9 @@ from server.protocols.validation import make_error
 class AuthManager:
     """Issues session tokens backed by Person 4's UserStore and verifies them."""
 
-    def __init__(self, user_store: Any) -> None:
+    def __init__(self, user_store: Any, core: Any = None) -> None:
         self.user_store = user_store
+        self.core = core
         self._tokens: dict[str, str] = {}  # token -> username
 
     def issue_token(self, username: str) -> str:
@@ -28,10 +29,34 @@ class AuthManager:
             return True
         return bool(self.user_store.authenticate(user, token))
 
+    def verify_token(self, token: str | None) -> str | None:
+        """Return the authenticated username for an active session token, or None."""
+        if not isinstance(token, str) or not token:
+            return None
+        return self._tokens.get(token)
+
+    def user_exists(self, username: str) -> bool:
+        """Return True if username is registered (or if store lacks existence lookup)."""
+        if not isinstance(username, str) or not username.strip():
+            return False
+        exists_fn = getattr(self.user_store, "username_exists", None)
+        if not callable(exists_fn):
+            return True
+        return bool(exists_fn(username.strip()))
+
+    def list_users(self) -> list[str]:
+        """Return all registered usernames sorted alphabetically."""
+        list_fn = getattr(self.user_store, "list_users", None)
+        if callable(list_fn):
+            return list(list_fn())
+        return sorted(set(self._tokens.values()))
+
     def register_routes(self, app: web.Application) -> None:
-        """Mount POST /register and POST /login on the aiohttp application."""
+        """Mount /register, /login, /users, and /users/exists on the aiohttp application."""
         app.router.add_post("/register", self.handle_register)
         app.router.add_post("/login", self.handle_login)
+        app.router.add_get("/users", self.handle_list_users)
+        app.router.add_get("/users/exists", self.handle_user_exists)
 
     @staticmethod
     async def _parse_credentials(request: web.Request) -> tuple[str | None, str | None, str | None]:
@@ -59,7 +84,10 @@ class AuthManager:
             return web.json_response(make_error("Username already exists"), status=409)
 
         token = self.issue_token(username)
-        return web.json_response({"ok": True, "user": username, "token": token}, status=201)
+        return web.json_response(
+            {"ok": True, "user": username, "token": token, "db_id": getattr(self.core, "db_id", None)},
+            status=201,
+        )
 
     async def handle_login(self, request: web.Request) -> web.Response:
         """Verify credentials via POST /login and return a session token."""
@@ -71,12 +99,47 @@ class AuthManager:
             return web.json_response(make_error("Invalid username or password"), status=401)
 
         token = self.issue_token(username)
-        return web.json_response({"ok": True, "user": username, "token": token})
+        return web.json_response(
+            {"ok": True, "user": username, "token": token, "db_id": getattr(self.core, "db_id", None)}
+        )
+
+    async def handle_user_exists(self, request: web.Request) -> web.Response:
+        """Check whether a recipient username is registered via GET /users/exists?username=<name>."""
+        auth_header = request.headers.get("Authorization", "")
+        token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else request.query.get("token", "").strip()
+        if not self.verify_token(token):
+            return web.json_response(make_error("Authentication failed"), status=401)
+
+        raw_name = request.query.get("username") or request.query.get("user") or ""
+        username = raw_name.strip()
+        if not username:
+            return web.json_response(make_error("Query parameter 'username' is required"), status=400)
+
+        return web.json_response({"ok": True, "username": username, "exists": self.user_exists(username)})
+
+    async def handle_list_users(self, request: web.Request) -> web.Response:
+        """List all registered users with live online status via GET /users."""
+        auth_header = request.headers.get("Authorization", "")
+        token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else request.query.get("token", "").strip()
+        if not self.verify_token(token):
+            return web.json_response(make_error("Authentication failed"), status=401)
+
+        online_fn = getattr(self.core, "online_users", None)
+        online_set = set(online_fn()) if callable(online_fn) else set()
+        registered = set(self.list_users()) | online_set
+        users = [
+            {"username": u, "online": u in online_set}
+            for u in sorted(registered, key=lambda name: (name not in online_set, name.lower()))
+        ]
+        return web.json_response(
+            {"ok": True, "users": users, "db_id": getattr(self.core, "db_id", None)},
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 def register_auth_routes(app: web.Application, user_store: Any, core: Any = None) -> AuthManager:
-    """Attach /register, /login, and core.authenticate verification to the app."""
-    auth = AuthManager(user_store)
+    """Attach /register, /login, /users, and core.authenticate verification to the app."""
+    auth = AuthManager(user_store, core=core)
     auth.register_routes(app)
     app["auth"] = auth
     if core is not None:
