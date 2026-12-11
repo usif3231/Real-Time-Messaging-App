@@ -1,85 +1,141 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <!-- Makes the page fit a phone screen instead of shrinking a desktop layout. -->
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Messaging App</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Pulse — Local Real-Time Messaging</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Username screen. It covers the page until a name is entered. -->
-  <div id="login">
-    <form id="login-form">
-      <h1 id="login-title">Welcome to the chat</h1>
-      <input id="login-name" placeholder="Username" autocomplete="username" required>
-      <input id="login-password" type="password" placeholder="Password" autocomplete="current-password" required>
+  <!-- Authentication overlay -->
+  <div id="login" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <form id="login-form" novalidate>
+      <div class="login-brand" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+        </svg>
+      </div>
+      <div class="login-heading">
+        <h1 id="login-title">Sign in to Pulse</h1>
+        <p id="login-subtitle">Enter your account details to join the local chat network.</p>
+      </div>
+      <div class="field">
+        <label for="login-name">Username</label>
+        <input id="login-name" placeholder="e.g. alice" autocomplete="username" required>
+      </div>
+      <div class="field" id="password-field">
+        <label for="login-password">Password</label>
+        <input id="login-password" type="password" placeholder="Enter your password" autocomplete="current-password" required>
+      </div>
       <p id="login-error" role="alert" aria-live="polite"></p>
-      <button id="login-submit" type="submit">Log in</button>
-      <button id="register-button" type="button">Create account</button>
+      <div class="login-actions">
+        <button id="login-submit" class="btn-primary" type="submit">Log in</button>
+        <button id="register-button" class="btn-secondary" type="button">Create account</button>
+      </div>
     </form>
   </div>
 
-  <!-- Top bar: mobile sidebar toggle, connection state, RTT, logout & protocol picker. -->
-  <header id="status">
+  <!-- Top application bar -->
+  <header id="status" class="connecting">
     <div id="status-left">
-      <button id="menu-toggle" type="button" aria-label="Toggle registered users menu">&#9776; Users</button>
-      <span id="status-text">Starting...</span>
-      <span id="rtt"></span>
+      <button id="menu-toggle" type="button" aria-label="Open registered users menu">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <line x1="4" y1="7" x2="20" y2="7"/>
+          <line x1="4" y1="12" x2="20" y2="12"/>
+          <line x1="4" y1="17" x2="20" y2="17"/>
+        </svg>
+        <span>People</span>
+      </button>
+      <div id="status-pill" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Starting...</span>
+      </div>
+      <span id="rtt" title="Round-trip latency"></span>
     </div>
+
     <div id="status-right">
-      <button id="logout" type="button" hidden>Log out</button>
-      <!-- Choose how the page talks to the server: WebSocket or HTTP long-polling. -->
-      <select id="protocol" aria-label="Protocol">
+      <label class="sr-only" for="protocol">Transport protocol</label>
+      <select id="protocol" aria-label="Transport protocol">
         <option value="ws">WebSocket</option>
         <option value="http">HTTP long-poll</option>
       </select>
-      <!-- Test buttons for the fake server. app.js shows them only when the address has ?mock=1. -->
       <div id="dev-tools" hidden>
         <button id="dev-offline" type="button">Go offline</button>
         <button id="dev-bob" type="button">Bob says hi</button>
       </div>
+      <button id="logout" type="button" hidden>Log out</button>
     </div>
   </header>
 
-  <div id="notice" role="status" aria-live="polite" hidden></div>
+  <!-- Contextual alert / notice bar -->
+  <div id="notice" role="status" aria-live="polite" hidden>
+    <span id="notice-text"></span>
+    <button id="notice-close" type="button" aria-label="Dismiss notice">&times;</button>
+  </div>
 
-  <!-- Main workspace: side menu of registered users + chat panel. -->
+  <!-- Main workspace: Registered People sidebar + Active Conversation -->
   <div id="workspace">
     <aside id="sidebar" aria-label="Registered users">
       <div id="sidebar-header">
-        <span>Registered Users <span id="users-count">0</span></span>
+        <div class="sidebar-title-group">
+          <h2>People</h2>
+          <span id="users-count">0</span>
+        </div>
         <button id="sidebar-close" type="button" aria-label="Close users menu">&times;</button>
       </div>
+
       <div id="sidebar-search">
-        <input id="user-search" type="search" placeholder="Search users..." autocomplete="off">
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="user-search" type="search" placeholder="Search registered users..." autocomplete="off" aria-label="Search registered users">
+        </div>
       </div>
-      <div id="users-list"></div>
+
+      <div id="users-list" role="list"></div>
+
+      <form id="new-chat-form" aria-label="Start chat by username">
+        <input id="new-name" placeholder="Message username..." autocomplete="off" aria-label="Username to chat with">
+        <button type="submit">Start</button>
+      </form>
     </aside>
+
     <div id="sidebar-backdrop" hidden></div>
 
     <main id="chat-main">
-      <!-- Contact bar: active conversations plus a quick Start input. -->
-      <nav id="contacts-bar">
+      <!-- Active conversation header -->
+      <div id="chat-header" hidden>
+        <div id="chat-header-avatar" class="avatar" aria-hidden="true"></div>
+        <div class="chat-header-meta">
+          <h2 id="chat-header-name"></h2>
+          <span id="chat-header-status"></span>
+        </div>
+      </div>
+
+      <!-- Quick recent conversation pills -->
+      <nav id="contacts-bar" aria-label="Recent conversations" hidden>
         <div id="contacts"></div>
-        <form id="new-chat-form">
-          <input id="new-name" placeholder="Chat with..." autocomplete="off">
-          <button type="submit">Start</button>
-        </form>
       </nav>
 
-      <!-- The messages of the open conversation. app.js adds one <li> per message. -->
-      <ul id="log"></ul>
+      <!-- Message timeline -->
+      <ul id="log" aria-live="polite"></ul>
 
-      <!-- Bottom bar: the text and the Send button. It sends to the open conversation. -->
+      <!-- Composer bar -->
       <form id="send-form">
-        <textarea id="text" rows="1" placeholder="Pick a user from the menu to chat" autocomplete="off" disabled></textarea>
-        <button type="submit" disabled>Send</button>
+        <textarea id="text" rows="1" placeholder="Select a person to start chatting" autocomplete="off" disabled></textarea>
+        <button id="send-button" type="submit" aria-label="Send message" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="22" y1="2" x2="11" y2="13"/>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+          </svg>
+        </button>
       </form>
     </main>
   </div>
 
-  <!-- The scripts load in this order because each one uses the one before it. -->
+  <!-- Scripts load in dependency order -->
   <script src="js/util.js"></script>
   <script src="js/chatlog.js"></script>
   <script src="js/outbox.js"></script>
